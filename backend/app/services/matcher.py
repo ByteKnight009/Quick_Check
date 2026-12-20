@@ -1,0 +1,402 @@
+import hashlib
+import re
+from dataclasses import dataclass
+
+from rapidfuzz import fuzz
+
+from app.schemas.product import MatchedProductGroup, ProductListing, QuantityUnit
+from app.services.normalizer import normalize_listing, strip_quantity_from_title
+
+# Platform-specific boilerplate phrases stripped before tokenization/conflict checks
+_BOILERPLATE_PHRASES: tuple[str, ...] = (
+    "the coca cola company",
+    "coca cola company",
+    "zero cholesterol",
+    "0 cholesterol",
+    "made with quality spices",
+    "original taste",
+)
+
+# Packaging/noise tokens only — avoids stripping differentiating words like "fresh"
+_NOISE_WORDS = frozenset(
+    {
+        "pack",
+        "packs",
+        "pouch",
+        "pouches",
+        "bottle",
+        "pet",
+        "jar",
+        "box",
+        "tin",
+        "can",
+        "cans",
+        "carton",
+        "tetrapack",
+        "tetra",
+        "poly",
+        "bag",
+        "sparkling",
+        "company",
+        "online",
+        "net",
+        "wt",
+        "weight",
+        "qty",
+        "value",
+        "combo",
+        "offer",
+        "buy",
+        "get",
+        "the",
+        "of",
+        "with",
+        "for",
+        "in",
+        "and",
+        "n",
+    }
+)
+
+_TOKEN_SYNONYMS: dict[str, str] = {
+    "minutes": "minute",
+    "mins": "minute",
+    "homogenised": "homogenized",
+    "standardised": "standardized",
+    "pasteurised": "pasteurized",
+    "flavoured": "flavored",
+}
+
+# Mutually exclusive groups: if listing A has term X and listing B has a different term Y
+# from the same group, never merge them.
+_EXCLUSIVE_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"salted", "unsalted"}),
+    frozenset({"toned", "double toned", "full cream", "skimmed", "skim"}),
+    frozenset({"cow", "buffalo", "almond", "soy", "oat"}),
+    frozenset({"brown", "white", "multigrain", "whole wheat"}),
+    frozenset({"veg", "non veg", "chicken", "mutton", "eggless"}),
+    frozenset({"liquid", "powder", "bar", "gel", "pod"}),
+    frozenset({"regular", "zero", "diet", "light", "lite"}),
+    frozenset({"plain", "garlic", "masala", "spicy", "peri", "mint", "pudina", "cheese", "tomato"}),
+)
+
+# Asymmetric variant modifiers: if present on one listing and absent on the other, do not merge.
+# Note: "salted" is handled only in _EXCLUSIVE_GROUPS so "Amul Butter" can match "Amul Salted Butter"
+# while never matching "Amul Unsalted Butter".
+_ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
+    {
+        "unsalted",
+        "zero",
+        "zero caffeine",
+        "caffeine free",
+        "diet",
+        "lite",
+        "light",
+        "plus",
+        "sugar free",
+        "sugarfree",
+        "no sugar",
+        "unsweetened",
+        "low fat",
+        "high protein",
+        "lactose free",
+        "gluten free",
+        "organic",
+        "decaf",
+        "jain",
+        "no onion",
+        "garlic",
+        "herbs",
+        "masala",
+        "double",
+        "special",
+        "cuppa",
+        "cup",
+        "pazzta",
+        "pasta",
+        "macaroni",
+        "korean",
+        "ramen",
+        "cheesy",
+        "atta",
+        "maida",
+        "oats",
+        "spicy",
+        "peri",
+        "mint",
+        "pudina",
+        "cheese",
+        "tomato",
+        "chilli",
+        "pepper",
+        "chocolate",
+        "vanilla",
+        "strawberry",
+        "mango",
+        "badam",
+        "pista",
+        "kesar",
+        "rose",
+        "elaichi",
+        "cardamom",
+        "kool",
+        "flavored",
+        "coffee",
+        "lemon",
+        "lime",
+        "orange",
+        "ginger",
+        "jeera",
+        "roasted",
+        "eggless",
+        "chicken",
+        "double toned",
+        "full cream",
+        "skimmed",
+        "skim",
+        "a2",
+        "taaza",
+        "gold",
+        "shakti",
+        "moti",
+        "calci",
+        "slim",
+        "brown",
+        "multigrain",
+        "whole wheat",
+        "liquid",
+        "powder",
+        "cafe",
+        "bistro",
+        "microwave",
+        "ready to eat",
+    }
+)
+
+
+def _normalize_text(text: str) -> str:
+    s = text.lower().replace("&", " and ")
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _strip_boilerplate(norm_text: str) -> str:
+    padded = f" {norm_text} "
+    for phrase in _BOILERPLATE_PHRASES:
+        padded = padded.replace(f" {phrase} ", " ")
+    return re.sub(r"\s+", " ", padded).strip()
+
+
+def _extract_phrases(norm_text: str, phrases: frozenset[str]) -> frozenset[str]:
+    padded = f" {norm_text} "
+    found = set()
+    for phrase in phrases:
+        if f" {phrase} " in padded:
+            found.add(phrase)
+    return frozenset(found)
+
+
+def _build_match_title(listing: ProductListing) -> str:
+    base = strip_quantity_from_title(listing.title)
+    norm_title = _strip_boilerplate(_normalize_text(base))
+
+    # Prepend brand if the listing's title omits it (common across quick-commerce APIs)
+    if listing.brand:
+        norm_brand = _normalize_text(listing.brand)
+        if norm_brand and f" {norm_brand} " not in f" {norm_title} ":
+            # Avoid prepending sub-brand aliases like "coke zero" when "coca cola zero" is already present
+            brand_tokens = set(norm_brand.split())
+            title_tokens = set(norm_title.split())
+            if not (brand_tokens <= title_tokens) and not (
+                norm_brand == "coke zero" and {"coca", "cola", "zero"} <= title_tokens
+            ):
+                norm_title = f"{norm_brand} {norm_title}".strip()
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_tok in norm_title.split():
+        tok = _TOKEN_SYNONYMS.get(raw_tok, raw_tok)
+        if tok in _NOISE_WORDS or tok in seen:
+            continue
+        seen.add(tok)
+        deduped.append(tok)
+
+    return " ".join(deduped) if deduped else norm_title
+
+
+def _has_variant_conflict(a_text: str, b_text: str) -> bool:
+    for group in _EXCLUSIVE_GROUPS:
+        a_hits = _extract_phrases(a_text, group)
+        b_hits = _extract_phrases(b_text, group)
+        if a_hits and b_hits and a_hits != b_hits:
+            return True
+
+    a_mods = _extract_phrases(a_text, _ASYMMETRIC_MODIFIERS)
+    b_mods = _extract_phrases(b_text, _ASYMMETRIC_MODIFIERS)
+    return a_mods != b_mods
+
+
+@dataclass(slots=True)
+class _IndexedListing:
+    listing: ProductListing
+    match_title: str
+    norm_brand: str
+    display_title: str
+
+
+def _brands_compatible(a: _IndexedListing, b: _IndexedListing) -> bool:
+    if not a.norm_brand or not b.norm_brand:
+        return True
+    if fuzz.token_sort_ratio(a.norm_brand, b.norm_brand) >= 82.0:
+        return True
+
+    a_bt = set(a.norm_brand.split())
+    b_bt = set(b.norm_brand.split())
+    # Allow parent/sub-brand nesting (e.g. "maggi" vs "maggi nutrilicious")
+    if a_bt <= b_bt or b_bt <= a_bt:
+        return True
+
+    # Allow sub-brand labels that appear inside the counterpart's title
+    # (e.g. Blinkit brand="Coca-Cola" / title="Coca-Cola Diet Coke" vs Zepto brand="Diet Coke")
+    a_tt = set(a.match_title.split())
+    b_tt = set(b.match_title.split())
+    if (a_bt <= b_tt) or (b_bt <= a_tt):
+        return True
+
+    # Handle "coke" <-> "coca cola" brand aliasing across platforms
+    coca_aliases = ({"coke"}, {"coca", "cola"})
+    a_is_coca = any(alias <= a_bt for alias in coca_aliases)
+    b_is_coca = any(alias <= b_bt for alias in coca_aliases)
+    return a_is_coca and b_is_coca
+
+
+def _can_merge(a: _IndexedListing, b: _IndexedListing, threshold: float) -> bool:
+    if a.listing.quantity_unit != b.listing.quantity_unit:
+        return False
+
+    if not _brands_compatible(a, b):
+        return False
+
+    if _has_variant_conflict(a.match_title, b.match_title):
+        return False
+
+    sort_score = fuzz.token_sort_ratio(a.match_title, b.match_title)
+    if sort_score >= threshold:
+        return True
+
+    # Controlled subset fallback when one platform adds a harmless qualifier
+    # (e.g. "Amul Taaza Toned Milk" vs "Amul Taaza Homogenized Toned Milk")
+    min_tokens = min(len(a.match_title.split()), len(b.match_title.split()))
+    if min_tokens >= 3 and sort_score >= 76.0:
+        set_score = fuzz.token_set_ratio(a.match_title, b.match_title)
+        if set_score >= 95.0:
+            return True
+
+    return False
+
+
+def _make_group_id(brand: str, unit: QuantityUnit, match_title: str) -> str:
+    sorted_tokens = " ".join(sorted(match_title.split()))
+    key = f"{brand}|{unit.value}|{sorted_tokens}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def _listing_sort_key(item: ProductListing) -> tuple[bool, bool, float, float]:
+    return (
+        not item.in_stock,
+        item.price_per_base_unit is None,
+        item.price_per_base_unit if item.price_per_base_unit is not None else 0.0,
+        item.selling_price,
+    )
+
+
+def group_listings(
+    listings: list[ProductListing],
+    *,
+    query: str | None = None,
+    similarity_threshold: float = 84.0,
+) -> list[MatchedProductGroup]:
+    """Normalize quantities, cluster matching SKUs, and rank listings by base unit price."""
+    indexed: list[_IndexedListing] = []
+    for raw in listings:
+        item = normalize_listing(raw)
+        indexed.append(
+            _IndexedListing(
+                listing=item,
+                match_title=_build_match_title(item),
+                norm_brand=_normalize_text(item.brand) if item.brand else "",
+                display_title=strip_quantity_from_title(item.title),
+            )
+        )
+
+    # Deterministic input order so clusters don't shift when upstream latencies vary
+    indexed.sort(
+        key=lambda x: (
+            x.listing.quantity_unit.value,
+            x.norm_brand,
+            x.match_title,
+            x.listing.platform.value,
+        )
+    )
+
+    clusters: list[list[_IndexedListing]] = []
+    for cand in indexed:
+        placed = False
+        for cluster in clusters:
+            if _can_merge(cluster[0], cand, similarity_threshold):
+                cluster.append(cand)
+                placed = True
+                break
+        if not placed:
+            clusters.append([cand])
+
+    groups: list[MatchedProductGroup] = []
+    norm_query = _normalize_text(query) if query else ""
+
+    for cluster in clusters:
+        sorted_items = sorted((x.listing for x in cluster), key=_listing_sort_key)
+        in_stock_items = [i for i in sorted_items if i.in_stock]
+        winner = in_stock_items[0] if in_stock_items else None
+
+        rep = min(cluster, key=lambda x: len(x.display_title))
+        brand = next((x.listing.brand for x in cluster if x.listing.brand), None)
+        unit = sorted_items[0].quantity_unit
+
+        gid = _make_group_id(
+            _normalize_text(brand) if brand else "",
+            unit,
+            cluster[0].match_title,
+        )
+
+        groups.append(
+            MatchedProductGroup(
+                group_id=gid,
+                canonical_title=rep.display_title,
+                brand=brand,
+                quantity_unit=unit,
+                best_price=winner.selling_price if winner else None,
+                best_unit_price=winner.price_per_base_unit if winner else None,
+                best_platform=winner.platform if winner else None,
+                listings=sorted_items,
+            )
+        )
+
+    def _group_rank(g: MatchedProductGroup) -> tuple[bool, float, int, float]:
+        has_stock = any(i.in_stock for i in g.listings)
+        platform_count = len({i.platform for i in g.listings})
+        relevance = (
+            fuzz.token_set_ratio(norm_query, _normalize_text(g.canonical_title))
+            if norm_query
+            else 100.0
+        )
+        # Prioritize in-stock, strong query matches, cross-platform coverage, then lowest unit price
+        rel_bucket = -(round(relevance / 15.0))
+        price_sort = (
+            g.best_unit_price
+            if g.best_unit_price is not None
+            else (g.best_price if g.best_price is not None else float("inf"))
+        )
+        return (not has_stock, rel_bucket, -platform_count, price_sort)
+
+    groups.sort(key=_group_rank)
+    return groups
