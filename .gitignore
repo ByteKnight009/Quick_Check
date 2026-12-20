@@ -1,0 +1,28 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Env / Secrets
+.env
+.env.*
+!.env.example
+
+# Node / Frontend
+node_modules/
+dist/
+.wrangler/
+
+# Logs / OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Local live-probe response dumps
+scripts/_probe_out/
+
+backend/.env
+frontend/node_modules/
+frontend/dist/
