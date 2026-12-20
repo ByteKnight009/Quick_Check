@@ -1,0 +1,528 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Database,
+  Layers,
+  LocateFixed,
+  MapPin,
+  RefreshCw,
+  Search,
+  ShoppingBasket,
+  SlidersHorizontal,
+  Zap,
+} from "lucide-react";
+import { compareProducts, fetchHealth } from "./api";
+import BasketComparator from "./components/BasketComparator";
+import ProductGroupCard from "./components/ProductGroupCard";
+import { CITY_PRESETS, SAMPLE_QUERIES, getPlatformMeta } from "./constants";
+
+export default function App() {
+  const [health, setHealth] = useState(null);
+  const [healthError, setHealthError] = useState(null);
+
+  const [activeTab, setActiveTab] = useState("search"); // "search" | "basket"
+
+  const [query, setQuery] = useState("Amul milk");
+  const [selectedCityId, setSelectedCityId] = useState(CITY_PRESETS[0].id);
+  const [customGps, setCustomGps] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState("");
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [result, setResult] = useState(null);
+
+  // Client-side filters
+  const [sortBy, setSortBy] = useState("unit"); // "unit" | "pack"
+  const [matchedOnly, setMatchedOnly] = useState(false);
+  const [inStockOnly, setInStockOnly] = useState(false);
+
+  const abortRef = useRef(null);
+
+  const activeLocation = useMemo(() => {
+    if (selectedCityId === "gps" && customGps) {
+      return customGps;
+    }
+    return CITY_PRESETS.find((c) => c.id === selectedCityId) || CITY_PRESETS[0];
+  }, [selectedCityId, customGps]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchHealth(controller.signal)
+      .then((data) => {
+        setHealth(data);
+        setHealthError(null);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") {
+          setHealthError(err.message);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  async function runSearch(searchTerm, { useCache = true } = {}) {
+    const cleaned = searchTerm.trim();
+    if (!cleaned) return;
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await compareProducts(
+        {
+          query: cleaned,
+          lat: activeLocation.lat,
+          lon: activeLocation.lon,
+          pincode: activeLocation.pincode,
+          limit: 15,
+          useCache,
+        },
+        controller.signal,
+      );
+      setResult(data);
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        setError(err.message || "Failed to fetch prices.");
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
+    }
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    runSearch(query, { useCache: true });
+  }
+
+  function handleUseGps() {
+    if (!navigator.geolocation) {
+      setGpsStatus("Geolocation unavailable in this browser.");
+      return;
+    }
+    setGpsStatus("Locating...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(4));
+        const lon = Number(pos.coords.longitude.toFixed(4));
+        setCustomGps({
+          id: "gps",
+          label: `My GPS (${lat}, ${lon})`,
+          lat,
+          lon,
+          pincode: null,
+        });
+        setSelectedCityId("gps");
+        setGpsStatus("");
+      },
+      (err) => {
+        setGpsStatus(err.message || "Location permission denied.");
+      },
+      { enableHighAccuracy: false, timeout: 8000 },
+    );
+  }
+
+  const filteredGroups = useMemo(() => {
+    if (!result?.groups) return [];
+    return result.groups.filter((g) => {
+      const listings = inStockOnly ? g.listings.filter((l) => l.in_stock) : g.listings;
+      if (listings.length === 0) return false;
+      if (matchedOnly) {
+        const uniquePlatforms = new Set(listings.map((l) => l.platform));
+        if (uniquePlatforms.size < 2) return false;
+      }
+      return true;
+    });
+  }, [result, matchedOnly, inStockOnly]);
+
+  const multiPlatformCount = useMemo(() => {
+    if (!result?.groups) return 0;
+    return result.groups.filter((g) => new Set(g.listings.map((l) => l.platform)).size >= 2).length;
+  }, [result]);
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+              <Zap className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold tracking-tight text-white">QuickCheck</h1>
+              <p className="text-xs text-slate-400">
+                Unit-normalized quick-commerce price aggregator
+              </p>
+            </div>
+          </div>
+
+          {/* Mode Tabs + Status */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-0.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab("search")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  activeTab === "search"
+                    ? "bg-emerald-500 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" />
+                Single Item
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("basket")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  activeTab === "basket"
+                    ? "bg-emerald-500 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <ShoppingBasket className="h-3.5 w-3.5" />
+                Basket
+              </button>
+            </div>
+
+            {health ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Backend: {health.adapter_mode.toUpperCase()}
+                </span>
+                <span className="hidden items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 sm:inline-flex">
+                  <Database className="h-3.5 w-3.5 text-slate-400" />
+                  Cache: {health.cache_backend}
+                </span>
+              </>
+            ) : healthError ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-300">
+                <AlertCircle className="h-3.5 w-3.5" />
+                Backend offline
+              </span>
+            ) : (
+              <span className="text-slate-500">Checking backend...</span>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 py-6">
+        {/* Shared Location Bar when in Basket Mode */}
+        {activeTab === "basket" && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="relative w-64">
+                <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <select
+                  value={selectedCityId}
+                  onChange={(e) => setSelectedCityId(e.target.value)}
+                  className="w-full appearance-none rounded-xl border border-slate-700 bg-slate-950 py-2 pl-9 pr-8 text-sm text-slate-200 outline-none transition focus:border-emerald-500"
+                >
+                  {customGps && <option value="gps">{customGps.label}</option>}
+                  {CITY_PRESETS.map((city) => (
+                    <option key={city.id} value={city.id}>
+                      {city.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={handleUseGps}
+                title="Use browser GPS coordinates"
+                className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 px-3 text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                <LocateFixed className="h-4 w-4" />
+              </button>
+            </div>
+            {gpsStatus && <span className="text-xs text-amber-300">{gpsStatus}</span>}
+          </div>
+        )}
+
+        {activeTab === "basket" ? (
+          <BasketComparator activeLocation={activeLocation} />
+        ) : (
+          <>
+            {/* Search & Location Panel */}
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5">
+              <form onSubmit={handleSubmit} className="flex flex-col gap-3 md:flex-row">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search groceries (e.g., Amul milk, Maggi, Tata salt)..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                  />
+                </div>
+
+                <div className="flex gap-2">
+                  <div className="relative flex-1 md:w-56">
+                    <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <select
+                      value={selectedCityId}
+                      onChange={(e) => setSelectedCityId(e.target.value)}
+                      className="w-full appearance-none rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-9 pr-8 text-sm text-slate-200 outline-none transition focus:border-emerald-500"
+                    >
+                      {customGps && <option value="gps">{customGps.label}</option>}
+                      {CITY_PRESETS.map((city) => (
+                        <option key={city.id} value={city.id}>
+                          {city.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleUseGps}
+                    title="Use browser GPS coordinates"
+                    className="inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-950 px-3 text-slate-300 transition hover:border-slate-500 hover:text-white"
+                  >
+                    <LocateFixed className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={loading || !query.trim()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <>
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                        Comparing
+                      </>
+                    ) : (
+                      "Compare"
+                    )}
+                  </button>
+                </div>
+              </form>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-slate-500">Try:</span>
+                  {SAMPLE_QUERIES.map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      onClick={() => {
+                        setQuery(sample);
+                        runSearch(sample, { useCache: true });
+                      }}
+                      className="rounded-full border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-300 transition hover:border-slate-600 hover:text-white"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+                {gpsStatus && <span className="text-xs text-amber-300">{gpsStatus}</span>}
+              </div>
+            </section>
+
+            {error && (
+              <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {loading && (
+              <div className="mt-6 space-y-4">
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                  Fetching live prices across platforms (first Zepto request warms up WAF session ~6–10s, follow-up searches take &lt;1s)...
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  {[1, 2, 3, 4].map((n) => (
+                    <div
+                      key={n}
+                      className="h-48 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!loading && result && (
+              <section className="mt-6 space-y-4">
+                <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-800/80 bg-slate-900/40 p-3.5 lg:flex-row lg:items-center">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {result.platform_statuses.map((st) => {
+                      const meta = getPlatformMeta(st.platform);
+                      return (
+                        <div
+                          key={st.platform}
+                          title={st.error || `${meta.name}: ${st.items.length} items`}
+                          className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+                            st.ok
+                              ? "border-slate-700/80 bg-slate-950/70 text-slate-200"
+                              : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                          }`}
+                        >
+                          <span
+                            className={`h-2 w-2 rounded-full ${st.ok ? meta.dotClass : "bg-rose-400"}`}
+                          />
+                          <span className="font-semibold">{meta.name}</span>
+                          {st.ok ? (
+                            <>
+                              <span className="text-slate-400">{st.items.length} items</span>
+                              <span className="font-mono text-slate-400">{st.latency_ms}ms</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  st.cached
+                                    ? "bg-sky-500/15 text-sky-300"
+                                    : "bg-emerald-500/15 text-emerald-300"
+                                }`}
+                              >
+                                {st.cached ? "CACHED" : "LIVE"}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-rose-300">Failed</span>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => runSearch(result.query, { useCache: false })}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
+                      title="Bypass cache and fetch fresh prices"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Refresh live
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 text-slate-400">
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      Sort:
+                    </span>
+                    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSortBy("unit")}
+                        className={`rounded-md px-2.5 py-1 font-medium transition ${
+                          sortBy === "unit"
+                            ? "bg-emerald-500 text-slate-950"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        ₹ / 100g or ml
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSortBy("pack")}
+                        className={`rounded-md px-2.5 py-1 font-medium transition ${
+                          sortBy === "pack"
+                            ? "bg-emerald-500 text-slate-950"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        Pack price
+                      </button>
+                    </div>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={matchedOnly}
+                        onChange={(e) => setMatchedOnly(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      Matched only ({multiPlatformCount})
+                    </label>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={inStockOnly}
+                        onChange={(e) => setInStockOnly(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      In stock
+                    </label>
+                  </div>
+                </div>
+
+                {result.platform_statuses.some((st) => !st.ok && st.error) && (
+                  <div className="space-y-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                    {result.platform_statuses
+                      .filter((st) => !st.ok && st.error)
+                      .map((st) => (
+                        <div key={st.platform} className="break-all">
+                          <strong className="text-rose-100">
+                            {getPlatformMeta(st.platform).name}:
+                          </strong>{" "}
+                          {st.error}
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <span>
+                    Showing <strong className="text-slate-200">{filteredGroups.length}</strong>{" "}
+                    product groups from{" "}
+                    <strong className="text-slate-200">{result.total_listings}</strong> listings for{" "}
+                    <strong className="text-slate-200">&ldquo;{result.query}&rdquo;</strong>
+                  </span>
+                  <span className="font-mono">
+                    Total: {result.total_latency_ms}ms · Grid:{" "}
+                    {result.location.lat.toFixed(2)},{result.location.lon.toFixed(2)}
+                  </span>
+                </div>
+
+                {filteredGroups.length > 0 ? (
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {filteredGroups.map((group) => (
+                      <ProductGroupCard
+                        key={group.group_id}
+                        group={group}
+                        sortBy={sortBy}
+                        inStockOnly={inStockOnly}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-10 text-center text-sm text-slate-400">
+                    No product groups match your current filters. Try unchecking{" "}
+                    <strong className="text-slate-200">Matched only</strong> or searching another
+                    item.
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!loading && !result && !error && (
+              <section className="mt-12 rounded-2xl border border-dashed border-slate-800 bg-slate-900/20 p-10 text-center">
+                <Layers className="mx-auto h-10 w-10 text-emerald-400/80" />
+                <h2 className="mt-3 text-base font-semibold text-slate-100">
+                  Compare real-time grocery prices by unit value
+                </h2>
+                <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-400">
+                  Search any everyday staple above to compare pack sizes across Blinkit and Zepto,
+                  normalized automatically to ₹/100g, ₹/100ml, or ₹/pc.
+                </p>
+              </section>
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
