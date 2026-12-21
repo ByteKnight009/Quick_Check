@@ -4,6 +4,7 @@ import time
 from app.core.config import Settings
 from app.schemas.basket import (
     BasketItemResult,
+    BasketMode,
     BasketOption,
     BasketResponse,
     SinglePlatformBasket,
@@ -26,12 +27,24 @@ def _to_option(listing: ProductListing) -> BasketOption:
     )
 
 
+def _pick_best(items: list[ProductListing], mode: BasketMode) -> ProductListing:
+    if mode == "unit":
+        unit_items = [i for i in items if i.price_per_base_unit is not None]
+        if unit_items:
+            return min(
+                unit_items,
+                key=lambda x: (x.price_per_base_unit, x.selling_price),
+            )
+    return min(items, key=lambda x: x.selling_price)
+
+
 async def compare_basket(
     items: list[str],
     location: LocationContext,
     aggregator: PriceAggregator,
     settings: Settings,
     *,
+    mode: BasketMode = "pack",
     use_cache: bool = True,
 ) -> BasketResponse:
     """Compare a multi-item grocery list for split-order vs. single-platform checkout."""
@@ -86,14 +99,14 @@ async def compare_basket(
             continue
 
         in_stock = [i for i in top_group.listings if i.in_stock]
-        cheapest_pack = min(in_stock, key=lambda x: x.selling_price)
-        split_total += cheapest_pack.selling_price
+        chosen_best = _pick_best(in_stock, mode)
+        split_total += chosen_best.selling_price
 
         platform_options: dict[str, BasketOption] = {}
         for p in enabled_plats:
             p_items = [i for i in in_stock if i.platform == p]
             if p_items:
-                best_p = min(p_items, key=lambda x: x.selling_price)
+                best_p = _pick_best(p_items, mode)
                 platform_sums[p.value] += best_p.selling_price
                 platform_options[p.value] = _to_option(best_p)
             else:
@@ -104,7 +117,7 @@ async def compare_basket(
                 query=item_name,
                 found=True,
                 matched_title=top_group.canonical_title,
-                best_option=_to_option(cheapest_pack),
+                best_option=_to_option(chosen_best),
                 platform_options=platform_options,
             )
         )
@@ -137,6 +150,7 @@ async def compare_basket(
     return BasketResponse(
         location=location,
         adapter_mode=settings.adapter_mode,
+        mode=mode,
         item_count=len(cleaned_items),
         split_order_total=round(split_total, 2),
         best_single_platform=best_single_platform,
