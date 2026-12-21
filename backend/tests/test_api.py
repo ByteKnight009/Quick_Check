@@ -154,3 +154,15 @@ def test_basket_endpoint_and_validation():
         assert client.post("/api/v1/basket", json={"items": []}).status_code == 422
         assert client.post("/api/v1/basket", json={"items": ["   "]}).status_code == 422
         assert client.post("/api/v1/basket", json={"items": ["milk"], "lat": 12.9}).status_code == 422
+
+
+def test_basket_unit_mode():
+    with TestClient(create_app(_test_settings()), base_url="http://127.0.0.1:8000") as client:
+        resp = client.post(
+            "/api/v1/basket",
+            json={"items": ["amul milk", "maggi"], "mode": "unit"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["mode"] == "unit"
+        assert data["split_order_total"] > 0
