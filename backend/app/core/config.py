@@ -50,7 +50,11 @@ class Settings(BaseSettings):
         default_factory=lambda: ["blinkit", "zepto", "instamart"]
     )
 
-    @field_validator("redis_url", "proxy_url", "default_pincode", mode="before")
+    # Optional static UI serving (used in Docker / single-container deployments)
+    serve_frontend: bool = False
+    frontend_dist_dir: str | None = None
+
+    @field_validator("redis_url", "proxy_url", "default_pincode", "frontend_dist_dir", mode="before")
     @classmethod
     def _empty_str_to_none(cls, v: object) -> object:
         if isinstance(v, str) and not v.strip():

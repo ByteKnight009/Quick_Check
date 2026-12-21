@@ -1125,6 +1125,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "fastmcp" },
     { name = "impit" },
+    { name = "playwright" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "rapidfuzz" },
@@ -1135,7 +1136,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "httpx" },
-    { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -1146,6 +1146,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.3" },
     { name = "fastmcp", specifier = ">=4.2.10" },
     { name = "impit", specifier = ">=0.15.4" },
+    { name = "playwright", specifier = ">=1.66.1" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "rapidfuzz", specifier = ">=4.0.1" },
@@ -1156,7 +1157,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "httpx", specifier = ">=0.29.0" },
-    { name = "playwright", specifier = ">=1.66.1" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "ruff", specifier = ">=0.17.8" },

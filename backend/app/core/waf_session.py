@@ -142,7 +142,14 @@ class WafSessionManager:
                 try:
                     kwargs: dict[str, Any] = {
                         "headless": True,
-                        "args": ["--disable-blink-features=AutomationControlled"],
+                        "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        *(
+                            ["--no-sandbox", "--disable-dev-shm-usage"]
+                            if sys.platform.startswith("linux")
+                            else []
+                        ),
+                    ],
                     }
                     if channel is not None:
                         kwargs["channel"] = channel

@@ -1,0 +1,13 @@
+.git
+.github
+.vscode
+NOTES.local.md
+*.local.md
+backend/.env
+backend/.venv
+backend/.pytest_cache
+backend/.ruff_cache
+**/__pycache__
+**/*.pyc
+frontend/node_modules
+frontend/dist
