@@ -134,6 +134,7 @@ async def compare_grocery_basket(
             location,
             aggregator,
             settings,
+            mode=body.mode,
             use_cache=body.use_cache,
         )
     except ValueError as exc:
