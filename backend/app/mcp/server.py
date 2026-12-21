@@ -8,6 +8,7 @@ from app.api.routes import resolve_location
 from app.core.cache import CacheService
 from app.core.config import Settings, get_settings
 from app.core.http_client import QuickCheckHttpClient
+from app.schemas.basket import BasketMode
 from app.schemas.product import Platform
 from app.services.aggregator import PriceAggregator
 from app.services.basket import compare_basket
@@ -129,10 +130,11 @@ async def _get_cheapest_basket_impl(
     lat: float | None = None,
     lon: float | None = None,
     pincode: str | None = None,
+    mode: BasketMode = "pack",
 ) -> dict[str, Any]:
     settings, _, aggregator = _get_runtime()
     location = resolve_location(settings, lat=lat, lon=lon, pincode=pincode)
-    resp = await compare_basket(items, location, aggregator, settings)
+    resp = await compare_basket(items, location, aggregator, settings, mode=mode)
     return resp.model_dump(mode="json")
 
 
@@ -171,13 +173,18 @@ async def get_cheapest_basket(
     lat: float | None = None,
     lon: float | None = None,
     pincode: str | None = None,
+    mode: BasketMode = "pack",
 ) -> dict[str, Any]:
-    """Compare a grocery list (up to 20 items) and show split-order vs. single-platform totals."""
+    """Compare a grocery list (up to 20 items): split-order vs. single-platform totals.
+
+    Use mode='pack' for lowest pack price (default) or mode='unit' for lowest unit price.
+    """
     return await _get_cheapest_basket_impl(
         items=items,
         lat=lat,
         lon=lon,
         pincode=pincode,
+        mode=mode,
     )
 
 
