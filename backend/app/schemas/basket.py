@@ -4,9 +4,12 @@ from pydantic import BaseModel, Field
 
 from app.schemas.product import LocationContext
 
+BasketMode = Literal["pack", "unit"]
+
 
 class BasketRequest(BaseModel):
     items: list[str] = Field(min_length=1, max_length=20)
+    mode: BasketMode = "pack"
     lat: float | None = Field(default=None, ge=-90.0, le=90.0)
     lon: float | None = Field(default=None, ge=-180.0, le=180.0)
     pincode: str | None = Field(default=None, pattern=r"^\d{6}$")
@@ -42,6 +45,7 @@ class SinglePlatformBasket(BaseModel):
 class BasketResponse(BaseModel):
     location: LocationContext
     adapter_mode: Literal["mock", "live"]
+    mode: BasketMode = "pack"
     item_count: int
     split_order_total: float
     best_single_platform: str | None = None
