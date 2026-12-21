@@ -32,6 +32,12 @@ function formatInr(amount) {
   return Number.isInteger(num) ? `₹${num}` : `₹${num.toFixed(2)}`;
 }
 
+function formatUnitPrice(opt) {
+  if (!opt || opt.price_per_base_unit == null) return null;
+  const label = opt.price_unit_label || "unit";
+  return `₹${Number(opt.price_per_base_unit).toFixed(2)}/${label}`;
+}
+
 function parseItemLines(raw) {
   return raw
     .split(/[\n,]+/)
@@ -41,13 +47,14 @@ function parseItemLines(raw) {
 
 export default function BasketComparator({ activeLocation }) {
   const [rawText, setRawText] = useState("Amul milk\nMaggi\nTata salt\nCoca Cola");
+  const [mode, setMode] = useState("unit"); // "unit" | "pack"
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [basket, setBasket] = useState(null);
 
   const abortRef = useRef(null);
 
-  async function runBasket(itemList, { useCache = true } = {}) {
+  async function runBasket(itemList, { useCache = true, nextMode = mode } = {}) {
     if (itemList.length === 0) return;
 
     if (abortRef.current) {
@@ -62,6 +69,7 @@ export default function BasketComparator({ activeLocation }) {
       const data = await compareBasket(
         {
           items: itemList.slice(0, 20),
+          mode: nextMode,
           lat: activeLocation.lat,
           lon: activeLocation.lon,
           pincode: activeLocation.pincode,
@@ -83,7 +91,14 @@ export default function BasketComparator({ activeLocation }) {
 
   function handleSubmit(e) {
     e.preventDefault();
-    runBasket(parseItemLines(rawText), { useCache: true });
+    runBasket(parseItemLines(rawText), { useCache: true, nextMode: mode });
+  }
+
+  function handleModeSwitch(nextMode) {
+    setMode(nextMode);
+    if (basket) {
+      runBasket(parseItemLines(rawText), { useCache: true, nextMode });
+    }
   }
 
   const parsedItems = parseItemLines(rawText);
@@ -91,7 +106,6 @@ export default function BasketComparator({ activeLocation }) {
 
   return (
     <div className="space-y-6">
-      {/* Basket Input Panel */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5">
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -110,7 +124,7 @@ export default function BasketComparator({ activeLocation }) {
                   type="button"
                   onClick={() => {
                     setRawText(preset.items.join("\n"));
-                    runBasket(preset.items, { useCache: true });
+                    runBasket(preset.items, { useCache: true, nextMode: mode });
                   }}
                   className="rounded-full border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-300 transition hover:border-slate-600 hover:text-white"
                 >
@@ -129,17 +143,43 @@ export default function BasketComparator({ activeLocation }) {
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs text-slate-400">
-              {parsedItems.length} {parsedItems.length === 1 ? "item" : "items"} ready
-              {parsedItems.length > 20 ? " (first 20 will be compared)" : ""}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs text-slate-400">
+                {parsedItems.length} {parsedItems.length === 1 ? "item" : "items"} ready
+                {parsedItems.length > 20 ? " (first 20 will be compared)" : ""}
+              </span>
+              <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch("unit")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    mode === "unit"
+                      ? "bg-emerald-500 text-slate-950"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  Best unit value
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch("pack")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    mode === "pack"
+                      ? "bg-emerald-500 text-slate-950"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  Cheapest pack
+                </button>
+              </div>
+            </div>
 
             <div className="flex items-center gap-2">
               {basket && (
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={() => runBasket(parsedItems, { useCache: false })}
+                  onClick={() => runBasket(parsedItems, { useCache: false, nextMode: mode })}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -195,14 +235,12 @@ export default function BasketComparator({ activeLocation }) {
 
       {!loading && basket && (
         <div className="space-y-5">
-          {/* Summary Totals Grid */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {/* Split Order Card */}
             <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/[0.07] p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Cheapest Split Order
+                  Split Order ({basket.mode === "unit" ? "Unit Value" : "Pack"})
                 </span>
                 <span className="font-mono text-[11px] text-slate-400">
                   {basket.total_latency_ms}ms
@@ -214,11 +252,12 @@ export default function BasketComparator({ activeLocation }) {
               <p className="mt-1 text-xs text-slate-300">
                 {basket.split_savings != null && basket.split_savings > 0
                   ? `Saves ${formatInr(basket.split_savings)} vs. best single-app checkout`
-                  : "Best price picked per item across all apps"}
+                  : basket.mode === "unit"
+                    ? "Selected by lowest normalized unit price per item"
+                    : "Best pack price picked per item across all apps"}
               </p>
             </div>
 
-            {/* Single-Platform Total Cards */}
             {platformKeys.map((plat) => {
               const stats = basket.single_platform_totals[plat];
               const meta = getPlatformMeta(plat);
@@ -260,7 +299,7 @@ export default function BasketComparator({ activeLocation }) {
                   <p className="mt-1 text-xs text-slate-400">
                     {stats.complete_basket
                       ? isBestSingle
-                        ? "Cheapest single-app checkout (1 delivery fee)"
+                        ? "Lowest single-app subtotal (1 delivery fee)"
                         : "All items available in one cart"
                       : `Unavailable: ${stats.missing_items.join(", ")}`}
                   </p>
@@ -269,7 +308,6 @@ export default function BasketComparator({ activeLocation }) {
             })}
           </div>
 
-          {/* Itemized Breakdown Table */}
           <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -298,21 +336,28 @@ export default function BasketComparator({ activeLocation }) {
 
                       <td className="px-4 py-3 align-top">
                         {row.found && row.best_option ? (
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                                getPlatformMeta(row.best_option.platform).badgeClass
-                              }`}
-                            >
-                              {getPlatformMeta(row.best_option.platform).name}
-                            </span>
-                            <span className="font-mono font-semibold text-emerald-300">
-                              {formatInr(row.best_option.selling_price)}
-                            </span>
-                            {row.best_option.variant_text && (
-                              <span className="text-xs text-slate-400">
-                                ({row.best_option.variant_text})
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                                  getPlatformMeta(row.best_option.platform).badgeClass
+                                }`}
+                              >
+                                {getPlatformMeta(row.best_option.platform).name}
                               </span>
+                              <span className="font-mono font-semibold text-emerald-300">
+                                {formatInr(row.best_option.selling_price)}
+                              </span>
+                              {row.best_option.variant_text && (
+                                <span className="text-xs text-slate-400">
+                                  ({row.best_option.variant_text})
+                                </span>
+                              )}
+                            </div>
+                            {formatUnitPrice(row.best_option) && (
+                              <div className="font-mono text-[11px] text-slate-400">
+                                {formatUnitPrice(row.best_option)}
+                              </div>
                             )}
                           </div>
                         ) : (
@@ -340,11 +385,11 @@ export default function BasketComparator({ activeLocation }) {
                                   >
                                     {formatInr(opt.selling_price)}
                                   </div>
-                                  {opt.variant_text && (
-                                    <div className="text-[11px] text-slate-500">
-                                      {opt.variant_text}
-                                    </div>
-                                  )}
+                                  <div className="text-[11px] text-slate-500">
+                                    {[opt.variant_text, formatUnitPrice(opt)]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </div>
                                 </div>
                                 {opt.deep_link && (
                                   <a
