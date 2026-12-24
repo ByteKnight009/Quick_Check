@@ -4,7 +4,9 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
+from app.core.config import get_settings
 from app.core.http_client import HttpClientError
 
 logger = logging.getLogger(__name__)
@@ -14,6 +16,42 @@ DEFAULT_DESKTOP_UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
 )
+
+BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
+_UNSET = object()
+
+
+def _build_playwright_proxy(proxy_url: str | None) -> dict[str, str] | None:
+    """Convert an HTTP/SOCKS proxy URL into Playwright's proxy config dict."""
+    if not proxy_url or not proxy_url.strip():
+        return None
+
+    raw = proxy_url.strip()
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    if scheme == "socks5h":
+        scheme = "socks5"
+    elif scheme == "socks4a":
+        scheme = "socks4"
+
+    if not scheme or not parts.hostname:
+        return {"server": raw}
+
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    port_suffix = f":{parts.port}" if parts.port else ""
+    cfg: dict[str, str] = {"server": f"{scheme}://{host}{port_suffix}"}
+    if parts.username is not None:
+        cfg["username"] = unquote(parts.username)
+    if parts.password is not None:
+        cfg["password"] = unquote(parts.password)
+    return cfg
+
+
+async def _abort_heavy_assets(route: Any) -> None:
+    if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
+        await route.abort()
+    else:
+        await route.continue_()
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,11 +74,20 @@ class WafSessionManager:
         *,
         ttl_seconds: int = 1200,
         user_agent: str = DEFAULT_DESKTOP_UA,
+        proxy_url: str | None | object = _UNSET,
+        block_heavy_assets: bool = True,
     ) -> None:
         self.ttl_seconds = ttl_seconds
         self.user_agent = user_agent
+        self._explicit_proxy_url = proxy_url
+        self.block_heavy_assets = block_heavy_assets
         self._sessions: dict[str, WafSession] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    def _resolve_proxy_url(self) -> str | None:
+        if self._explicit_proxy_url is _UNSET:
+            return get_settings().proxy_url
+        return self._explicit_proxy_url  # type: ignore[return-value]
 
     def _get_lock(self, key: str) -> asyncio.Lock:
         lock = self._locks.get(key)
@@ -134,7 +181,16 @@ class WafSessionManager:
                 "Install it with: uv add playwright"
             ) from exc
 
-        logger.info("Minting fresh WAF session for %s via %s", domain_key, bootstrap_url)
+        t0 = time.monotonic()
+        proxy_cfg = _build_playwright_proxy(self._resolve_proxy_url())
+        logger.info(
+            "Minting fresh WAF session for %s via %s (proxy=%s, block_assets=%s)",
+            domain_key,
+            bootstrap_url,
+            bool(proxy_cfg),
+            self.block_heavy_assets,
+        )
+
         async with async_playwright() as p:
             browser = None
             launch_err: Exception | None = None
@@ -143,14 +199,16 @@ class WafSessionManager:
                     kwargs: dict[str, Any] = {
                         "headless": True,
                         "args": [
-                        "--disable-blink-features=AutomationControlled",
-                        *(
-                            ["--no-sandbox", "--disable-dev-shm-usage"]
-                            if sys.platform.startswith("linux")
-                            else []
-                        ),
-                    ],
+                            "--disable-blink-features=AutomationControlled",
+                            *(
+                                ["--no-sandbox", "--disable-dev-shm-usage"]
+                                if sys.platform.startswith("linux")
+                                else []
+                            ),
+                        ],
                     }
+                    if proxy_cfg is not None:
+                        kwargs["proxy"] = proxy_cfg
                     if channel is not None:
                         kwargs["channel"] = channel
                     browser = await p.chromium.launch(**kwargs)
@@ -176,6 +234,9 @@ class WafSessionManager:
                     await context.add_cookies(extra_cookies)
 
                 page = await context.new_page()
+                if self.block_heavy_assets:
+                    await page.route("**/*", _abort_heavy_assets)
+
                 await page.goto(bootstrap_url, wait_until="domcontentloaded", timeout=30000)
 
                 target = wait_cookie_name.lower()
@@ -201,6 +262,14 @@ class WafSessionManager:
         }
         if not filtered:
             filtered = {c["name"]: c["value"] for c in cookies}
+
+        logger.info(
+            "Minted WAF session for %s in %.2fs (%d cookies, target_present=%s)",
+            domain_key,
+            time.monotonic() - t0,
+            len(filtered),
+            wait_cookie_name.lower() in {k.lower() for k in filtered},
+        )
 
         cookie_header = "; ".join(f"{k}={v}" for k, v in filtered.items())
         return WafSession(
