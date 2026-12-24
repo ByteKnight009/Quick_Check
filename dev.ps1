@@ -1,0 +1,86 @@
+param(
+    [ValidateSet("auto", "live", "mock")]
+    [string]$Mode = "auto",
+    [switch]$Install
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$BackendDir = Join-Path $RepoRoot "backend"
+$FrontendDir = Join-Path $RepoRoot "frontend"
+
+$EnvFile = Join-Path $BackendDir ".env"
+$EnvExample = Join-Path $BackendDir ".env.example"
+if (-not (Test-Path $EnvFile) -and (Test-Path $EnvExample)) {
+    Copy-Item $EnvExample $EnvFile
+    Write-Host "[QuickCheck] Created backend\.env from .env.example" -ForegroundColor Yellow
+}
+
+if ($Install) {
+    Write-Host "[QuickCheck] Syncing backend dependencies..." -ForegroundColor Cyan
+    Push-Location $BackendDir
+    uv sync
+    Pop-Location
+
+    Write-Host "[QuickCheck] Installing frontend dependencies..." -ForegroundColor Cyan
+    Push-Location $FrontendDir
+    npm install
+    Pop-Location
+}
+elseif (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+    Write-Host "[QuickCheck] Installing frontend dependencies (first run)..." -ForegroundColor Cyan
+    Push-Location $FrontendDir
+    npm install
+    Pop-Location
+}
+
+$prevAdapterMode = $env:ADAPTER_MODE
+if ($Mode -ne "auto") {
+    $env:ADAPTER_MODE = $Mode
+    Write-Host "[QuickCheck] Overriding ADAPTER_MODE=$Mode for this session" -ForegroundColor Cyan
+}
+
+$backendProc = $null
+$frontendProc = $null
+
+try {
+    Write-Host "[QuickCheck] Starting FastAPI + FastMCP on http://127.0.0.1:8000 ..." -ForegroundColor Green
+    $backendArgs = @("run", "uvicorn", "app.main:app", "--reload", "--host", "127.0.0.1", "--port", "8000")
+    $backendProc = Start-Process -FilePath "uv" -ArgumentList $backendArgs -WorkingDirectory $BackendDir -NoNewWindow -PassThru
+
+    Write-Host "[QuickCheck] Starting React + Vite on http://localhost:5173 ..." -ForegroundColor Green
+    $frontendArgs = @("/c", "npm run dev")
+    $frontendProc = Start-Process -FilePath "cmd.exe" -ArgumentList $frontendArgs -WorkingDirectory $FrontendDir -NoNewWindow -PassThru
+
+    Write-Host ""
+    Write-Host "==========================================" -ForegroundColor DarkGray
+    Write-Host "  QuickCheck Dev Stack Running" -ForegroundColor White
+    Write-Host "  UI       : http://localhost:5173" -ForegroundColor Cyan
+    Write-Host "  API Docs : http://127.0.0.1:8000/docs" -ForegroundColor Cyan
+    Write-Host "  MCP      : http://127.0.0.1:8000/mcp/" -ForegroundColor Cyan
+    Write-Host "  Press Ctrl+C to stop both servers." -ForegroundColor Yellow
+    Write-Host "==========================================" -ForegroundColor DarkGray
+    Write-Host ""
+
+    while (-not $backendProc.HasExited -and -not $frontendProc.HasExited) {
+        Start-Sleep -Milliseconds 500
+    }
+}
+finally {
+    Write-Host ""
+    Write-Host "[QuickCheck] Stopping dev servers..." -ForegroundColor Yellow
+    foreach ($proc in @($frontendProc, $backendProc)) {
+        if ($null -ne $proc -and -not $proc.HasExited) {
+            & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
+        }
+    }
+    if ($Mode -ne "auto") {
+        if ($null -eq $prevAdapterMode) {
+            Remove-Item Env:ADAPTER_MODE -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:ADAPTER_MODE = $prevAdapterMode
+        }
+    }
+    Write-Host "[QuickCheck] Stopped." -ForegroundColor Green
+}

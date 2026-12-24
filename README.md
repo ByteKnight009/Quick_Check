@@ -10,7 +10,7 @@ It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTT
 
 - **Unit-price normalization:** Parses `500 ml`, `1.5 ltr`, `2 x 500 ml`, `Pack of 4`, `280 g`, `500 g + 200 g free`, ranges, and dozens into comparable base units.
 - **Cross-platform SKU matching:** Fuzzy clustering (`rapidfuzz`) with packaging/boilerplate stripping, sub-brand compatibility (`Coca-Cola` ↔ `Diet Coke` / `Coke Zero`), and strict flavor/diet conflict guards.
-- **Basket Comparator:** Compares up to 20 items concurrently, showing **Cheapest Split Order** vs. **Single-App Checkout** totals along with missing-item warnings.
+- **Real-Cost Basket Comparator:** Compares up to 20 items concurrently, modeling handling, delivery (free at ₹199+), and small-cart fees—plus Zepto Pass / Swiggy One waivers—to recommend **Cheapest Split Order** vs. **Single-App Checkout**.
 - **Geobucket caching:** Shares cached platform results across nearby coordinates (in-memory by default, optional Redis via `REDIS_URL`).
 - **Hybrid WAF session manager:** Uses `impit` for fast TLS-impersonated HTTP requests and mints/caches Zepto's `aws-waf-token` on demand via headless Edge/Chrome/Chromium (isolated on `ProactorEventLoop` on Windows so `uvicorn --reload` works cleanly).
 - **Mounted MCP server (`/mcp/`):** Exposes `list_supported_platforms`, `compare_prices`, and `get_cheapest_basket` over Streamable HTTP or local stdio.
@@ -70,6 +70,18 @@ Install these before starting:
 ---
 
 ## Local Setup (From Scratch)
+
+### One-Command Dev Launcher (Windows PowerShell)
+
+From the repository root, start both FastAPI (`:8000`) and Vite (`:5173`) in one terminal:
+
+```powershell
+.\dev.ps1 -Install          # First run: sync uv + npm dependencies and launch
+.\dev.ps1 -Mode live        # Force live scraping across Blinkit, Zepto & Instamart
+.\dev.ps1 -Mode mock        # Force offline mock fixtures
+```
+
+---
 
 ### 1. Clone the Repository
 

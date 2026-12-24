@@ -1,160 +1,199 @@
+"""End-to-end Streamable HTTP MCP verification for QuickCheck."""
+
+from __future__ import annotations
+
 import argparse
 import json
+import sys
+import time
 from typing import Any
 
 import httpx
 
-
-def _parse_mcp_payload(resp: httpx.Response) -> dict[str, Any]:
-    ctype = (resp.headers.get("content-type") or "").lower()
-    text = resp.text.strip()
-    if "text/event-stream" in ctype or text.startswith(("event:", "data:")):
-        messages: list[dict[str, Any]] = []
-        for line in text.splitlines():
-            if line.startswith("data:"):
-                raw = line[5:].strip()
-                if raw:
-                    messages.append(json.loads(raw))
-        if not messages:
-            raise RuntimeError(f"Empty SSE response: {text[:300]}")
-        return messages[-1]
-    return resp.json()
+DEFAULT_URL = "http://127.0.0.1:8000/mcp/"
 
 
-def _extract_tool_json(rpc_response: dict[str, Any]) -> Any:
-    if "error" in rpc_response:
-        raise RuntimeError(f"MCP RPC error: {rpc_response['error']}")
-    result = rpc_response.get("result", {})
-    if "structuredContent" in result and result["structuredContent"] is not None:
-        return result["structuredContent"]
-    for block in result.get("content", []):
-        if block.get("type") == "text" and block.get("text"):
-            try:
+class McpHttpClient:
+    def __init__(self, url: str, timeout: float = 120.0) -> None:
+        self.url = url
+        self.session_id: str | None = None
+        self._req_id = 0
+        self._client = httpx.Client(timeout=timeout, follow_redirects=True)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self.session_id:
+            headers["mcp-session-id"] = self.session_id
+        return headers
+
+    @staticmethod
+    def _parse_body(resp: httpx.Response) -> dict[str, Any]:
+        ctype = resp.headers.get("content-type", "").lower()
+        if "text/event-stream" in ctype:
+            last_obj: dict[str, Any] | None = None
+            for line in resp.text.splitlines():
+                if line.startswith("data:"):
+                    raw = line[5:].strip()
+                    if not raw:
+                        continue
+                    try:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            last_obj = parsed
+                    except json.JSONDecodeError:
+                        continue
+            if last_obj is None:
+                raise RuntimeError(f"Empty/unparseable SSE response: {resp.text[:300]}")
+            return last_obj
+        return resp.json()
+
+    def rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._req_id += 1
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": self._req_id,
+            "method": method,
+        }
+        if params is not None:
+            payload["params"] = params
+
+        resp = self._client.post(self.url, headers=self._headers(), json=payload)
+        resp.raise_for_status()
+        sid = resp.headers.get("mcp-session-id")
+        if sid:
+            self.session_id = sid
+        data = self._parse_body(resp)
+        if "error" in data:
+            raise RuntimeError(f"MCP RPC error on {method}: {data['error']}")
+        return data
+
+    def notify(self, method: str) -> None:
+        payload = {"jsonrpc": "2.0", "method": method}
+        resp = self._client.post(self.url, headers=self._headers(), json=payload)
+        resp.raise_for_status()
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        data = self.rpc(
+            "tools/call",
+            {"name": name, "arguments": arguments or {}},
+        )
+        result = data.get("result", {})
+        if result.get("isError"):
+            raise RuntimeError(f"Tool {name} returned error: {result}")
+        structured = result.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+        for block in result.get("content", []):
+            if isinstance(block, dict) and block.get("type") == "text":
                 return json.loads(block["text"])
-            except json.JSONDecodeError:
-                return block["text"]
-    return result
+        raise RuntimeError(f"Unexpected tools/call payload for {name}: {result}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Live end-to-end test for QuickCheck MCP /mcp/ endpoint.")
-    parser.add_argument("--url", default="http://127.0.0.1:8000/mcp/")
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify QuickCheck MCP server over Streamable HTTP")
+    parser.add_argument("--url", default=DEFAULT_URL, help="MCP endpoint URL")
+    parser.add_argument("--query", default="kurkure", help="Product search query")
+    parser.add_argument("--lat", type=float, default=12.9716)
+    parser.add_argument("--lon", type=float, default=77.5946)
+    parser.add_argument("--pincode", default="560001")
     args = parser.parse_args()
 
-    headers: dict[str, str] = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-    }
-
-    with httpx.Client(timeout=45.0) as client:
-        # 1. initialize
-        r_init = client.post(
-            args.url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "quickcheck-live-probe", "version": "0.1.0"},
-                },
+    client = McpHttpClient(args.url)
+    try:
+        t0 = time.perf_counter()
+        init = client.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "quickcheck-mcp-verifier", "version": "1.0.0"},
             },
         )
-        r_init.raise_for_status()
-        session_id = r_init.headers.get("mcp-session-id")
-        if session_id:
-            headers["mcp-session-id"] = session_id
-        init_msg = _parse_mcp_payload(r_init)
-        server_info = init_msg.get("result", {}).get("serverInfo", {})
-        print(f"[1. initialize] OK | server={server_info} | session_id={session_id or 'stateless'}")
-
-        # 2. notifications/initialized
-        r_notif = client.post(
-            args.url,
-            headers=headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-        )
-        print(f"[2. initialized notification] HTTP {r_notif.status_code}")
-
-        # 3. tools/list
-        r_list = client.post(
-            args.url,
-            headers=headers,
-            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        )
-        r_list.raise_for_status()
-        tools = _parse_mcp_payload(r_list).get("result", {}).get("tools", [])
-        print(f"[3. tools/list] Found {len(tools)} tools:")
-        for t in tools:
-            print(f"    - {t['name']}: {t.get('description', '').splitlines()[0]}")
-
-        # 4. Call list_supported_platforms
-        r_plats = client.post(
-            args.url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"name": "list_supported_platforms", "arguments": {}},
-            },
-        )
-        r_plats.raise_for_status()
-        plats_data = _extract_tool_json(_parse_mcp_payload(r_plats))
-        print(f"\n[4. list_supported_platforms] {json.dumps(plats_data)}")
-
-        # 5. Call compare_prices (live)
-        r_comp = client.post(
-            args.url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "compare_prices",
-                    "arguments": {"query": "Amul milk", "limit_per_platform": 6},
-                },
-            },
-        )
-        r_comp.raise_for_status()
-        comp_data = _extract_tool_json(_parse_mcp_payload(r_comp))
+        client.notify("notifications/initialized")
+        server_info = init.get("result", {}).get("serverInfo", {})
         print(
-            f"\n[5. compare_prices('Amul milk')] total_listings={comp_data['total_listings']} "
-            f"| groups={len(comp_data['groups'])} | latency={comp_data['total_latency_ms']}ms"
+            f"[OK] Handshake ({(time.perf_counter() - t0) * 1000:.0f}ms) -> "
+            f"{server_info.get('name', 'QuickCheck')} | session={client.session_id}"
         )
-        for g in comp_data["groups"][:3]:
-            plats = sorted({i["platform"] for i in g["listings"]})
+
+        tools_resp = client.rpc("tools/list")
+        tool_names = sorted(t["name"] for t in tools_resp.get("result", {}).get("tools", []))
+        expected = {"list_supported_platforms", "compare_prices", "get_cheapest_basket"}
+        missing = expected - set(tool_names)
+        if missing:
+            raise RuntimeError(f"Missing expected MCP tools: {sorted(missing)}")
+        print(f"[OK] Tools registered: {tool_names}")
+
+        plats = client.call_tool("list_supported_platforms")
+        print(
+            f"[OK] Platforms: {plats.get('enabled_platforms') or plats.get('platforms')} | "
+            f"mode={plats.get('adapter_mode')} | cache={plats.get('cache_backend')}"
+        )
+
+        t1 = time.perf_counter()
+        cmp_data = client.call_tool(
+            "compare_prices",
+            {
+                "query": args.query,
+                "lat": args.lat,
+                "lon": args.lon,
+                "pincode": args.pincode,
+            },
+        )
+        statuses = cmp_data.get("platform_statuses", [])
+        groups = cmp_data.get("groups", [])
+        print(
+            f"\n[OK] compare_prices('{args.query}') in {(time.perf_counter() - t1):.2f}s -> "
+            f"{cmp_data.get('total_listings', 0)} listings, {len(groups)} groups"
+        )
+        for st in statuses:
             print(
-                f"    * {g['canonical_title']} | platforms={plats} | "
-                f"best={g['best_platform']} @ Rs.{g['best_price']} ({g['best_unit_price']})"
+                f"     - {st['platform']:9s}: ok={st['ok']} items={len(st.get('items', [])):2d} "
+                f"latency={st.get('latency_ms', 0)}ms cached={st.get('cached')} err={st.get('error')}"
             )
 
-        # 6. Call get_cheapest_basket (live)
-        r_basket = client.post(
-            args.url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "get_cheapest_basket",
-                    "arguments": {"items": ["Amul milk", "Maggi", "Coca Cola"]},
-                },
+        t2 = time.perf_counter()
+        basket = client.call_tool(
+            "get_cheapest_basket",
+            {
+                "items": ["Amul milk", "Maggi", "Tata salt", args.query],
+                "mode": "unit",
+                "include_fees": True,
+                "free_delivery_platforms": ["zepto"],
+                "lat": args.lat,
+                "lon": args.lon,
+                "pincode": args.pincode,
             },
         )
-        r_basket.raise_for_status()
-        basket_data = _extract_tool_json(_parse_mcp_payload(r_basket))
+        assert basket.get("include_fees") is True
+        assert "split_order_grand_total" in basket
+        assert "recommended_strategy" in basket
         print(
-            f"\n[6. get_cheapest_basket] items={basket_data['item_count']} | "
-            f"split=Rs.{basket_data['split_order_total']} | "
-            f"best_single={basket_data['best_single_platform']} (Rs.{basket_data['best_single_total']}) | "
-            f"latency={basket_data['total_latency_ms']}ms"
+            f"\n[OK] get_cheapest_basket (fees=True, pass=['zepto']) in {(time.perf_counter() - t2):.2f}s"
         )
+        print(f"     - Recommended : {basket.get('recommended_strategy')}")
+        print(
+            f"     - Best Single : {basket.get('best_single_platform')} -> "
+            f"Items Rs.{basket.get('best_single_total')} | "
+            f"Grand Rs.{basket.get('best_single_grand_total')}"
+        )
+        print(
+            f"     - Split Order : Items Rs.{basket.get('split_order_total')} + "
+            f"Fees Rs.{basket.get('split_order_fees')} = "
+            f"Grand Rs.{basket.get('split_order_grand_total')} "
+            f"(net savings Rs.{basket.get('net_split_savings')})"
+        )
+        print("\nALL MCP CHECKS PASSED.")
+        return 0
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
