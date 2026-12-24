@@ -131,10 +131,20 @@ async def _get_cheapest_basket_impl(
     lon: float | None = None,
     pincode: str | None = None,
     mode: BasketMode = "pack",
+    include_fees: bool = True,
+    free_delivery_platforms: list[str] | None = None,
 ) -> dict[str, Any]:
     settings, _, aggregator = _get_runtime()
     location = resolve_location(settings, lat=lat, lon=lon, pincode=pincode)
-    resp = await compare_basket(items, location, aggregator, settings, mode=mode)
+    resp = await compare_basket(
+        items,
+        location,
+        aggregator,
+        settings,
+        mode=mode,
+        include_fees=include_fees,
+        free_delivery_platforms=free_delivery_platforms,
+    )
     return resp.model_dump(mode="json")
 
 
@@ -174,6 +184,8 @@ async def get_cheapest_basket(
     lon: float | None = None,
     pincode: str | None = None,
     mode: BasketMode = "pack",
+    include_fees: bool = True,
+    free_delivery_platforms: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compare a grocery list (up to 20 items): split-order vs. single-platform totals.
 
@@ -185,6 +197,8 @@ async def get_cheapest_basket(
         lon=lon,
         pincode=pincode,
         mode=mode,
+        include_fees=include_fees,
+        free_delivery_platforms=free_delivery_platforms,
     )
 
 

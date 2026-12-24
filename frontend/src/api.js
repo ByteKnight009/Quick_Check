@@ -53,13 +53,15 @@ export async function compareProducts(
 }
 
 export async function compareBasket(
-  { items, mode = "pack", lat, lon, pincode, useCache = true },
+  { items, mode = "pack", lat, lon, pincode, useCache = true, includeFees = true, freeDeliveryPlatforms = [] },
   signal,
 ) {
   const body = {
     items,
     mode,
     use_cache: useCache,
+      include_fees: includeFees,
+      free_delivery_platforms: freeDeliveryPlatforms,
   };
   if (lat != null && lon != null) {
     body.lat = lat;

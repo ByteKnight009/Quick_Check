@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ExternalLink,
+  ReceiptIndianRupee,
   RefreshCw,
   ShoppingBasket,
   Sparkles,
@@ -26,16 +27,23 @@ const BASKET_PRESETS = [
   },
 ];
 
+const MEMBERSHIP_PASSES = [
+  { platform: "zepto", label: "Zepto Pass" },
+  { platform: "instamart", label: "Swiggy One" },
+];
+
 function formatInr(amount) {
-  if (amount == null) return "—";
+  if (amount == null) return "\u2014";
   const num = Number(amount);
-  return Number.isInteger(num) ? `₹${num}` : `₹${num.toFixed(2)}`;
+  return Number.isInteger(num) ? `\u20B9${num}` : `\u20B9${num.toFixed(2)}`;
 }
 
 function formatUnitPrice(opt) {
   if (!opt || opt.price_per_base_unit == null) return null;
-  const label = opt.price_unit_label || "unit";
-  return `₹${Number(opt.price_per_base_unit).toFixed(2)}/${label}`;
+  const val = Number(opt.price_per_base_unit).toFixed(2);
+  const label = opt.price_unit_label;
+  if (!label) return `\u20B9${val}/unit`;
+  return label.includes("\u20B9") ? `${val} ${label}` : `\u20B9${val}/${label}`;
 }
 
 function parseItemLines(raw) {
@@ -45,16 +53,60 @@ function parseItemLines(raw) {
     .filter(Boolean);
 }
 
+function FeeLines({ fees }) {
+  if (!fees) return null;
+  return (
+    <div className="mt-2 space-y-0.5 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+      <div className="flex justify-between">
+        <span>Handling</span>
+        <span className="font-mono text-slate-300">{formatInr(fees.handling_fee)}</span>
+      </div>
+      <div className="flex justify-between">
+        <span>Delivery</span>
+        <span
+          className={`font-mono ${
+            fees.delivery_fee === 0 ? "text-emerald-400" : "text-slate-300"
+          }`}
+        >
+          {fees.delivery_fee === 0 ? "FREE" : formatInr(fees.delivery_fee)}
+        </span>
+      </div>
+      {fees.small_cart_fee > 0 && (
+        <div className="flex justify-between text-amber-300/90">
+          <span>Small-cart fee</span>
+          <span className="font-mono">{formatInr(fees.small_cart_fee)}</span>
+        </div>
+      )}
+      {fees.amount_for_free_delivery > 0 && (
+        <div className="pt-0.5 text-[10px] text-slate-500">
+          Add {formatInr(fees.amount_for_free_delivery)} more for free delivery (
+          {`\u20B9${fees.free_delivery_threshold}+`})
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function BasketComparator({ activeLocation }) {
   const [rawText, setRawText] = useState("Amul milk\nMaggi\nTata salt\nCoca Cola");
   const [mode, setMode] = useState("unit"); // "unit" | "pack"
+  const [includeFees, setIncludeFees] = useState(true);
+  const [freeDeliveryPlatforms, setFreeDeliveryPlatforms] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [basket, setBasket] = useState(null);
 
   const abortRef = useRef(null);
 
-  async function runBasket(itemList, { useCache = true, nextMode = mode } = {}) {
+  async function runBasket(
+    itemList,
+    {
+      useCache = true,
+      nextMode = mode,
+      nextIncludeFees = includeFees,
+      nextFreeDelivery = freeDeliveryPlatforms,
+    } = {},
+  ) {
     if (itemList.length === 0) return;
 
     if (abortRef.current) {
@@ -74,6 +126,8 @@ export default function BasketComparator({ activeLocation }) {
           lon: activeLocation.lon,
           pincode: activeLocation.pincode,
           useCache,
+          includeFees: nextIncludeFees,
+          freeDeliveryPlatforms: nextFreeDelivery,
         },
         controller.signal,
       );
@@ -91,7 +145,7 @@ export default function BasketComparator({ activeLocation }) {
 
   function handleSubmit(e) {
     e.preventDefault();
-    runBasket(parseItemLines(rawText), { useCache: true, nextMode: mode });
+    runBasket(parseItemLines(rawText), { useCache: true });
   }
 
   function handleModeSwitch(nextMode) {
@@ -101,8 +155,28 @@ export default function BasketComparator({ activeLocation }) {
     }
   }
 
+  function handleToggleFees() {
+    const next = !includeFees;
+    setIncludeFees(next);
+    if (basket) {
+      runBasket(parseItemLines(rawText), { useCache: true, nextIncludeFees: next });
+    }
+  }
+
+  function handleTogglePass(platform) {
+    const next = freeDeliveryPlatforms.includes(platform)
+      ? freeDeliveryPlatforms.filter((p) => p !== platform)
+      : [...freeDeliveryPlatforms, platform];
+    setFreeDeliveryPlatforms(next);
+    if (basket && includeFees) {
+      runBasket(parseItemLines(rawText), { useCache: true, nextFreeDelivery: next });
+    }
+  }
+
   const parsedItems = parseItemLines(rawText);
   const platformKeys = basket ? Object.keys(basket.single_platform_totals) : [];
+  const splitCartEntries = basket ? Object.entries(basket.split_platform_carts || {}) : [];
+  const splitAppsCount = splitCartEntries.length;
 
   return (
     <div className="space-y-6">
@@ -124,7 +198,7 @@ export default function BasketComparator({ activeLocation }) {
                   type="button"
                   onClick={() => {
                     setRawText(preset.items.join("\n"));
-                    runBasket(preset.items, { useCache: true, nextMode: mode });
+                    runBasket(preset.items, { useCache: true });
                   }}
                   className="rounded-full border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-300 transition hover:border-slate-600 hover:text-white"
                 >
@@ -172,6 +246,42 @@ export default function BasketComparator({ activeLocation }) {
                   Cheapest pack
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleToggleFees}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  includeFees
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : "border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <ReceiptIndianRupee className="h-3.5 w-3.5" />
+                {includeFees ? "Est. fees included" : "Item prices only"}
+              </button>
+
+              {includeFees && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {MEMBERSHIP_PASSES.map((pass) => {
+                    const active = freeDeliveryPlatforms.includes(pass.platform);
+                    return (
+                      <button
+                        key={pass.platform}
+                        type="button"
+                        onClick={() => handleTogglePass(pass.platform)}
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                          active
+                            ? "border-sky-400/50 bg-sky-500/15 text-sky-300"
+                            : "border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                        }`}
+                      >
+                        {active ? "\u2713 " : "+ "}
+                        {pass.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -179,7 +289,7 @@ export default function BasketComparator({ activeLocation }) {
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={() => runBasket(parsedItems, { useCache: false, nextMode: mode })}
+                  onClick={() => runBasket(parsedItems, { useCache: false })}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -222,11 +332,11 @@ export default function BasketComparator({ activeLocation }) {
             <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
             Querying all {parsedItems.length} items concurrently across platforms...
           </div>
-          <div className="grid gap-4 sm:grid-cols-3">
-            {[1, 2, 3].map((n) => (
+          <div className="grid gap-4 sm:grid-cols-4">
+            {[1, 2, 3, 4].map((n) => (
               <div
                 key={n}
-                className="h-28 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50"
+                className="h-32 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50"
               />
             ))}
           </div>
@@ -235,41 +345,117 @@ export default function BasketComparator({ activeLocation }) {
 
       {!loading && basket && (
         <div className="space-y-5">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/[0.07] p-4">
+          {basket.recommended_strategy && basket.best_single_platform && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs ${
+                basket.recommended_strategy === "split"
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                  : "border-sky-500/40 bg-sky-500/10 text-sky-200"
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 shrink-0" />
+                {basket.recommended_strategy === "split" ? (
+                  <span>
+                    <strong>Recommended: Split across {splitAppsCount} apps</strong> {"\u2014"} saves{" "}
+                    <strong className="font-mono">{formatInr(basket.net_split_savings)}</strong>{" "}
+                    {basket.include_fees ? "even after extra delivery & handling fees." : "on items."}
+                  </span>
+                ) : (
+                  <span>
+                    <strong>
+                      Recommended: Order everything on{" "}
+                      {getPlatformMeta(basket.best_single_platform).name}
+                    </strong>{" "}
+                    {"\u2014"}{" "}
+                    {basket.include_fees &&
+                    basket.net_split_savings != null &&
+                    basket.net_split_savings < 0
+                      ? `extra fees across ${splitAppsCount} apps cost ${formatInr(
+                          Math.abs(basket.net_split_savings),
+                        )} more than one cart.`
+                      : "matches or beats splitting into multiple orders."}
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[11px] opacity-80">
+                {basket.total_latency_ms}ms
+              </span>
+            </div>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              className={`rounded-2xl border p-4 ${
+                basket.recommended_strategy === "split"
+                  ? "border-emerald-500/50 bg-emerald-500/[0.08]"
+                  : "border-slate-800 bg-slate-900/60"
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Split Order ({basket.mode === "unit" ? "Unit Value" : "Pack"})
+                  Split Order ({splitAppsCount} {splitAppsCount === 1 ? "app" : "apps"})
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {basket.total_latency_ms}ms
-                </span>
+                {basket.recommended_strategy === "split" && (
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
+                    Best
+                  </span>
+                )}
               </div>
+
               <div className="mt-2 font-mono text-2xl font-bold text-white">
-                {formatInr(basket.split_order_total)}
+                {formatInr(
+                  basket.include_fees
+                    ? basket.split_order_grand_total
+                    : basket.split_order_total,
+                )}
               </div>
-              <p className="mt-1 text-xs text-slate-300">
-                {basket.split_savings != null && basket.split_savings > 0
-                  ? `Saves ${formatInr(basket.split_savings)} vs. best single-app checkout`
-                  : basket.mode === "unit"
-                    ? "Selected by lowest normalized unit price per item"
-                    : "Best pack price picked per item across all apps"}
-              </p>
+
+              <div className="mt-1 text-xs text-slate-300">
+                Items {formatInr(basket.split_order_total)}
+                {basket.include_fees && (
+                  <span className="text-slate-400">
+                    {" "}
+                    + {formatInr(basket.split_order_fees)} est. fees
+                  </span>
+                )}
+              </div>
+
+              {splitCartEntries.length > 0 && (
+                <div className="mt-2 space-y-1 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+                  {splitCartEntries.map(([plat, cart]) => (
+                    <div key={plat} className="flex justify-between gap-2">
+                      <span>
+                        {getPlatformMeta(plat).name} ({cart.item_count})
+                      </span>
+                      <span className="font-mono text-slate-300">
+                        {formatInr(cart.subtotal)}
+                        {basket.include_fees && cart.fees.total_fees > 0
+                          ? ` + ${formatInr(cart.fees.total_fees)}`
+                          : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {platformKeys.map((plat) => {
               const stats = basket.single_platform_totals[plat];
               const meta = getPlatformMeta(plat);
               const isBestSingle = basket.best_single_platform === plat;
+              const isWinner = isBestSingle && basket.recommended_strategy === "single";
 
               return (
                 <div
                   key={plat}
                   className={`rounded-2xl border p-4 ${
-                    isBestSingle
-                      ? "border-slate-600 bg-slate-900/90"
-                      : "border-slate-800 bg-slate-900/50"
+                    isWinner
+                      ? "border-emerald-500/50 bg-emerald-500/[0.08]"
+                      : isBestSingle
+                        ? "border-slate-600 bg-slate-900/90"
+                        : "border-slate-800 bg-slate-900/50"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -282,7 +468,7 @@ export default function BasketComparator({ activeLocation }) {
                     {stats.complete_basket ? (
                       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        Complete
+                        {isWinner ? "Best" : "Complete"}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300">
@@ -293,16 +479,27 @@ export default function BasketComparator({ activeLocation }) {
                   </div>
 
                   <div className="mt-2 font-mono text-2xl font-bold text-white">
-                    {formatInr(stats.subtotal)}
+                    {formatInr(
+                      basket.include_fees ? stats.estimated_total : stats.subtotal,
+                    )}
                   </div>
 
                   <p className="mt-1 text-xs text-slate-400">
-                    {stats.complete_basket
-                      ? isBestSingle
-                        ? "Lowest single-app subtotal (1 delivery fee)"
-                        : "All items available in one cart"
-                      : `Unavailable: ${stats.missing_items.join(", ")}`}
+                    {stats.complete_basket ? (
+                      <>
+                        Items {formatInr(stats.subtotal)}
+                        {basket.include_fees && (
+                          <span> + {formatInr(stats.fees?.total_fees ?? 0)} est. fees</span>
+                        )}
+                      </>
+                    ) : (
+                      `Unavailable: ${stats.missing_items.join(", ")}`
+                    )}
                   </p>
+
+                  {basket.include_fees && stats.subtotal > 0 && (
+                    <FeeLines fees={stats.fees} />
+                  )}
                 </div>
               );
             })}
@@ -388,7 +585,7 @@ export default function BasketComparator({ activeLocation }) {
                                   <div className="text-[11px] text-slate-500">
                                     {[opt.variant_text, formatUnitPrice(opt)]
                                       .filter(Boolean)
-                                      .join(" · ")}
+                                      .join(" \u00B7 ")}
                                   </div>
                                 </div>
                                 {opt.deep_link && (
@@ -404,7 +601,7 @@ export default function BasketComparator({ activeLocation }) {
                                 )}
                               </div>
                             ) : (
-                              <span className="text-xs text-slate-600">—</span>
+                              <span className="text-xs text-slate-600">{"\u2014"}</span>
                             )}
                           </td>
                         );

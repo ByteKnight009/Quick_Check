@@ -136,6 +136,8 @@ async def compare_grocery_basket(
             settings,
             mode=body.mode,
             use_cache=body.use_cache,
+            include_fees=body.include_fees,
+            free_delivery_platforms=body.free_delivery_platforms,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
