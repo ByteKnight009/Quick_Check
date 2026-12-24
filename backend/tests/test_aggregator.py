@@ -120,16 +120,23 @@ async def test_compare_isolates_failure_and_does_not_cache_errors():
 
 
 @pytest.mark.asyncio
-async def test_live_mode_stubs_fail_gracefully():
+async def test_live_mode_adapter_error_fails_gracefully():
     settings = _settings()
     http = QuickCheckHttpClient(settings)
     cache = CacheService(settings)
-    agg = PriceAggregator(build_adapters(http, mode="live"), cache, settings)
+    adapters = build_adapters(http, mode="live")
+
+    async def _raise_blocked(*args, **kwargs):
+        raise RuntimeError("Upstream anti-bot gate")
+
+    adapters[Platform.INSTAMART]._fetch_live = _raise_blocked  # type: ignore[method-assign]
+    agg = PriceAggregator(adapters, cache, settings)
     loc = LocationContext(lat=12.9716, lon=77.5946)
 
     resp = await agg.compare("amul milk", loc, platforms=[Platform.INSTAMART])
     assert resp.total_listings == 0
-    assert all(not s.ok and "NotImplementedError" in (s.error or "") for s in resp.platform_statuses)
-
-    await cache.close()
+    assert len(resp.platform_statuses) == 1
+    assert resp.platform_statuses[0].ok is False
+    assert "anti-bot" in (resp.platform_statuses[0].error or "")
     await http.close()
+

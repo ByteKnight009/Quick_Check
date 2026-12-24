@@ -27,5 +27,5 @@ def build_adapters(
     return {
         Platform.BLINKIT: BlinkitAdapter(http_client, mode=mode),
         Platform.ZEPTO: ZeptoAdapter(http_client, mode=mode, waf_manager=shared_waf),
-        Platform.INSTAMART: InstamartAdapter(http_client, mode=mode),
+        Platform.INSTAMART: InstamartAdapter(http_client, mode=mode, waf_manager=shared_waf),
     }

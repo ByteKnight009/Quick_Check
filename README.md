@@ -1,6 +1,6 @@
 # QuickCheck — Live Grocery Price Aggregator & MCP Server
 
-QuickCheck compares real-time quick-commerce grocery prices across **Blinkit** and **Zepto** (with **Swiggy Instamart** adapter scaffolding ready). It normalizes different pack sizes to **₹/100g**, **₹/100ml**, or **₹/pc**, clusters matching SKUs across platforms, and compares full grocery baskets for single-app vs. split-order savings.
+QuickCheck compares real-time quick-commerce grocery prices across **Blinkit**, **Zepto**, and **Swiggy Instamart**. It normalizes different pack sizes to **₹/100g**, **₹/100ml**, or **₹/pc**, clusters matching SKUs across platforms, and compares full grocery baskets for single-app vs. split-order savings.
 
 It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTTP / stdio server**, sharing a single cache and session runtime.
 
@@ -23,7 +23,7 @@ It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTT
 | :--- | :--- | :--- |
 | **Blinkit** | Active | Direct `impit` Firefox TLS profile against `/v1/layout/search` |
 | **Zepto** | Active | One-time AWS WAF cookie mint via `WafSessionManager`, then fast `impit` calls (~200–500ms warm) |
-| **Swiggy Instamart** | Mock / Pending | Application-layer `statusCode: 429` anti-bot gate on anonymous web search |
+| **Swiggy Instamart** | Active | Geo-scoped AWS WAF + location cookie bootstrap via `WafSessionManager`, then fast `impit` calls to `/api/instamart/search/v2` |
 
 > **Network Note for Live Mode:** Blinkit (Cloudflare) and Zepto (AWS WAF / CloudFront) aggressively block cloud datacenter IPs (AWS, Azure, GCP) and shared VPN/WARP exits with `403`/`429`. Running QuickCheck **locally on a standard Indian residential or mobile connection** works out of the box. If running from outside India or on a cloud server, set `PROXY_URL` to an Indian residential proxy.
 
@@ -97,13 +97,12 @@ cp .env.example .env
 Open `backend/.env` and pick your mode:
 
 - **Mock mode (offline development / testing):** Keep the defaults (`ADAPTER_MODE=mock`).
-- **Live mode (real Blinkit & Zepto prices):** Update these lines in `backend/.env`:
+- **Live mode (real Blinkit, Zepto & Instamart prices):** Update these lines in `backend/.env`:
   ```env
   ADAPTER_MODE=live
-  ENABLED_PLATFORMS=["blinkit","zepto"]
+  ENABLED_PLATFORMS=["blinkit","zepto","instamart"]
   IMPIT_BROWSER_PROFILE=firefox
   ```
-  *(Disabling `instamart` in `ENABLED_PLATFORMS` prevents expected `NotImplementedError` warnings while the live Instamart adapter is pending.)*
 
 Install Python dependencies and start the server:
 
@@ -150,7 +149,7 @@ If you want Redis caching and the production-built frontend served directly from
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `ADAPTER_MODE` | `mock` | `mock` for offline fixture data, `live` for real platform requests |
-| `ENABLED_PLATFORMS` | `["blinkit","zepto","instamart"]` | JSON array of active adapters (use `["blinkit","zepto"]` in live mode) |
+| `ENABLED_PLATFORMS` | `["blinkit","zepto","instamart"]` | JSON array of active adapters |
 | `IMPIT_BROWSER_PROFILE` | `firefox` | TLS/HTTP2 impersonation profile (`firefox` is required for Blinkit) |
 | `DEFAULT_LAT` / `DEFAULT_LON` | `12.9716` / `77.5946` | Fallback coordinates when client omits location (Bengaluru) |
 | `DEFAULT_PINCODE` | `560001` | Fallback pincode |
