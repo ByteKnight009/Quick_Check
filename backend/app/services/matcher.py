@@ -15,6 +15,12 @@ _BOILERPLATE_PHRASES: tuple[str, ...] = (
     "0 cholesterol",
     "made with quality spices",
     "original taste",
+    "namkeen crunchy snacks",
+    "crunchy snacks",
+    "baked snacks",
+    "crispy snacks",
+    "namkeen snacks",
+    "crunchy snack",
 )
 
 # Packaging/noise tokens only — avoids stripping differentiating words like "fresh"
@@ -55,6 +61,11 @@ _NOISE_WORDS = frozenset(
         "in",
         "and",
         "n",
+        "namkeen",
+        "snacks",
+        "snack",
+        "crisps",
+        "style",
     }
 )
 
@@ -77,6 +88,7 @@ _EXCLUSIVE_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"veg", "non veg", "chicken", "mutton", "eggless"}),
     frozenset({"liquid", "powder", "bar", "gel", "pod"}),
     frozenset({"regular", "zero", "diet", "light", "lite"}),
+    frozenset({"crunchy", "creamy", "smooth"}),
     frozenset({"plain", "garlic", "masala", "spicy", "peri", "mint", "pudina", "cheese", "tomato"}),
 )
 
@@ -128,6 +140,11 @@ _ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
         "cheese",
         "tomato",
         "chilli",
+        "chatka",
+        "chutney",
+        "puffcorn",
+        "hyderabadi",
+        "solid masti",
         "pepper",
         "chocolate",
         "vanilla",

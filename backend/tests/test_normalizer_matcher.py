@@ -285,3 +285,55 @@ def test_matcher_handles_zero_cholesterol_and_guards_maggi_and_kool_variants():
     assert frozenset({"bk-double"}) in id_sets
     assert frozenset({"zp-special"}) in id_sets
     assert frozenset({"zp-cafe"}) in id_sets
+
+
+def test_matcher_merges_instamart_snack_boilerplate_across_platforms() -> None:
+    listings = [
+        ProductListing(
+            platform=Platform.BLINKIT,
+            product_id="b1",
+            title="Kurkure Masala Munch",
+            brand="Kurkure",
+            variant_text="75 g",
+            selling_price=20.0,
+        ),
+        ProductListing(
+            platform=Platform.ZEPTO,
+            product_id="z1",
+            title="Kurkure Masala Munch Combo",
+            brand="Kurkure",
+            variant_text="3 x 80 g",
+            selling_price=54.0,
+        ),
+        ProductListing(
+            platform=Platform.INSTAMART,
+            product_id="i1",
+            title="Kurkure Namkeen Crunchy Snacks (Masala Munch)",
+            brand="Kurkure",
+            variant_text="80 g x 3",
+            selling_price=45.0,
+        ),
+        ProductListing(
+            platform=Platform.INSTAMART,
+            product_id="i2",
+            title="Kurkure Namkeen Crunchy Snacks (Chilli Chatka)",
+            brand="Kurkure",
+            variant_text="78.9 g x 3",
+            selling_price=54.0,
+        ),
+        ProductListing(
+            platform=Platform.BLINKIT,
+            product_id="b2",
+            title="Kurkure Chilli Chatka Crisps",
+            brand="Kurkure",
+            variant_text="78.9 g",
+            selling_price=20.0,
+        ),
+    ]
+
+    groups = group_listings(listings, query="kurkure")
+    assert len(groups) == 2
+
+    by_platforms = [sorted({item.platform for item in g.listings}) for g in groups]
+    assert [Platform.BLINKIT, Platform.INSTAMART, Platform.ZEPTO] in by_platforms
+    assert [Platform.BLINKIT, Platform.INSTAMART] in by_platforms
