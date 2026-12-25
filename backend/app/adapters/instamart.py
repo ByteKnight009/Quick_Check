@@ -367,7 +367,7 @@ class InstamartAdapter(BaseAdapter):
         session = await self._get_session(location, force_refresh=False)
         try:
             return await self._search_once(query, session, limit=limit)
-        except BotBlockedError:
+        except (BotBlockedError, json.JSONDecodeError):
             self.waf_manager.invalidate(session_key)
             refreshed = await self._get_session(location, force_refresh=True)
             return await self._search_once(query, refreshed, limit=limit)
