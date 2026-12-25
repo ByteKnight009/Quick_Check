@@ -1,0 +1,91 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 390px;
+  max-height: 560px;
+  overflow-y: auto;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  background: #020617;
+  color: #f8fafc;
+  padding: 12px;
+}
+.hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.hdr h1 { font-size: 15px; font-weight: 700; }
+.sub { font-size: 11px; color: #94a3b8; }
+.pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.form { display: flex; flex-direction: column; gap: 8px; }
+input, select {
+  width: 100%;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.row { display: flex; gap: 6px; }
+.row select { flex: 1; }
+button {
+  background: #10b981;
+  color: #020617;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings { font-size: 11px; color: #94a3b8; }
+.settings summary { cursor: pointer; margin-bottom: 4px; }
+.status { margin-top: 10px; font-size: 11px; color: #cbd5e1; display: flex; flex-wrap: wrap; gap: 6px; }
+.badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid #334155;
+  background: #0f172a;
+}
+.badge.ok { border-color: rgba(16, 185, 129, 0.45); color: #34d399; }
+.badge.err { border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
+.results { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.card {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 9px;
+}
+.card-title { font-size: 12px; font-weight: 600; color: #f1f5f9; margin-bottom: 6px; }
+.offer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  padding: 4px 0;
+  border-top: 1px solid #1e293b;
+}
+.offer a { color: #34d399; text-decoration: none; font-weight: 600; }
+.offer a:hover { text-decoration: underline; }
+.meta { color: #94a3b8; font-size: 10px; }
+.error-box {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  color: #fecdd3;
+  font-size: 11px;
+}
