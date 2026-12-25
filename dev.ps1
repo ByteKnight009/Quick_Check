@@ -9,6 +9,17 @@ $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BackendDir = Join-Path $RepoRoot "backend"
 $FrontendDir = Join-Path $RepoRoot "frontend"
 
+# Free stale listeners on 8000 / 5173 before booting
+foreach ($port in @(8000, 5173)) {
+    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    foreach ($owningPid in ($conns.OwningProcess | Select-Object -Unique)) {
+        if ($owningPid -and $owningPid -gt 4) {
+            Write-Host "[QuickCheck] Stopping existing process on port $port (PID $owningPid)..." -ForegroundColor Yellow
+            & taskkill /PID $owningPid /T /F 2>$null | Out-Null
+        }
+    }
+}
+
 $EnvFile = Join-Path $BackendDir ".env"
 $EnvExample = Join-Path $BackendDir ".env.example"
 if (-not (Test-Path $EnvFile) -and (Test-Path $EnvExample)) {
