@@ -6,9 +6,11 @@ from pydantic import BaseModel
 from app.core.cache import CacheService
 from app.core.config import Settings
 from app.schemas.basket import BasketRequest, BasketResponse
+from app.schemas.ingest import IngestCompareRequest
 from app.schemas.product import CompareResponse, LocationContext, Platform
 from app.services.aggregator import PriceAggregator
 from app.services.basket import compare_basket
+from app.services.ingest import ingest_raw_payloads
 
 router = APIRouter()
 
@@ -141,3 +143,22 @@ async def compare_grocery_basket(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/ingest/compare", response_model=CompareResponse, tags=["ingest"])
+async def ingest_browser_payloads(
+    body: IngestCompareRequest,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> CompareResponse:
+    location = resolve_location(
+        settings,
+        lat=body.lat,
+        lon=body.lon,
+        pincode=body.pincode,
+    )
+    return ingest_raw_payloads(
+        body.query.strip(),
+        location,
+        body.payloads,
+        limit_per_platform=body.limit_per_platform,
+    )
