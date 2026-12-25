@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickCheck Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="hdr">
+      <div>
+        <h1>QuickCheck Bridge</h1>
+        <p class="sub">Zero-proxy browser fetcher</p>
+      </div>
+      <span class="pill">MV3</span>
+    </header>
+
+    <form id="search-form" class="form">
+      <input id="query" type="text" placeholder="e.g. Kurkure, Amul milk, Maggi" value="Kurkure" required />
+      <div class="row">
+        <select id="city">
+          <option value="12.9716,77.5946,560001">Bengaluru (560001)</option>
+          <option value="28.6315,77.2167,110001">New Delhi (110001)</option>
+          <option value="19.0596,72.8295,400050">Mumbai (400050)</option>
+          <option value="25.2797,83.0007,221005">Varanasi (221005)</option>
+          <option value="25.6127,85.1186,800001">Patna (800001)</option>
+        </select>
+        <button id="go-btn" type="submit">Compare</button>
+      </div>
+      <details class="settings">
+        <summary>Backend API URL</summary>
+        <input id="api-base" type="url" value="http://127.0.0.1:8000" />
+      </details>
+    </form>
+
+    <div id="status" class="status"></div>
+    <div id="results" class="results"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
