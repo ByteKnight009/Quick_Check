@@ -296,7 +296,7 @@ export default function App() {
         )}
 
         {activeTab === "basket" ? (
-          <BasketComparator activeLocation={activeLocation} />
+          <BasketComparator activeLocation={activeLocation} bridgeActive={bridgeActive} />
         ) : (
           <>
             {/* Search & Location Panel */}
