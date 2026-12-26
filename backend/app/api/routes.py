@@ -10,7 +10,7 @@ from app.schemas.ingest import IngestCompareRequest
 from app.schemas.product import CompareResponse, LocationContext, Platform
 from app.services.aggregator import PriceAggregator
 from app.services.basket import compare_basket
-from app.services.ingest import ingest_raw_payloads
+from app.services.ingest import cache_ingested_results, ingest_raw_payloads
 
 router = APIRouter()
 
@@ -149,6 +149,7 @@ async def compare_grocery_basket(
 async def ingest_browser_payloads(
     body: IngestCompareRequest,
     settings: Annotated[Settings, Depends(get_app_settings)],
+    cache: Annotated[CacheService, Depends(get_cache)],
 ) -> CompareResponse:
     location = resolve_location(
         settings,
@@ -156,9 +157,11 @@ async def ingest_browser_payloads(
         lon=body.lon,
         pincode=body.pincode,
     )
-    return ingest_raw_payloads(
+    response = ingest_raw_payloads(
         body.query.strip(),
         location,
         body.payloads,
         limit_per_platform=body.limit_per_platform,
     )
+    await cache_ingested_results(response, cache=cache, settings=settings)
+    return response
