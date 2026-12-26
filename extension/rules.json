@@ -6,7 +6,10 @@
       "type": "modifyHeaders",
       "requestHeaders": [
         { "header": "origin", "operation": "set", "value": "https://www.zepto.com" },
-        { "header": "referer", "operation": "set", "value": "https://www.zepto.com/" }
+        { "header": "referer", "operation": "set", "value": "https://www.zepto.com/" },
+        { "header": "sec-fetch-site", "operation": "set", "value": "same-site" },
+        { "header": "sec-fetch-mode", "operation": "set", "value": "cors" },
+        { "header": "sec-fetch-dest", "operation": "set", "value": "empty" }
       ]
     },
     "condition": {
@@ -21,7 +24,10 @@
       "type": "modifyHeaders",
       "requestHeaders": [
         { "header": "origin", "operation": "set", "value": "https://www.swiggy.com" },
-        { "header": "referer", "operation": "set", "value": "https://www.swiggy.com/instamart" }
+        { "header": "referer", "operation": "set", "value": "https://www.swiggy.com/instamart" },
+        { "header": "sec-fetch-site", "operation": "set", "value": "same-origin" },
+        { "header": "sec-fetch-mode", "operation": "set", "value": "cors" },
+        { "header": "sec-fetch-dest", "operation": "set", "value": "empty" }
       ]
     },
     "condition": {
