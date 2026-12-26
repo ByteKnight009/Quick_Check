@@ -56,7 +56,7 @@ $frontendProc = $null
 
 try {
     Write-Host "[QuickCheck] Starting FastAPI + FastMCP on http://127.0.0.1:8000 ..." -ForegroundColor Green
-    $backendArgs = @("run", "uvicorn", "app.main:app", "--reload", "--host", "127.0.0.1", "--port", "8000")
+    $backendArgs = @("run", "uvicorn", "app.main:app", "--reload", "--reload-dir", "app", "--host", "127.0.0.1", "--port", "8000")
     $backendProc = Start-Process -FilePath "uv" -ArgumentList $backendArgs -WorkingDirectory $BackendDir -NoNewWindow -PassThru
 
     Write-Host "[QuickCheck] Starting React + Vite on http://localhost:5173 ..." -ForegroundColor Green
@@ -75,6 +75,14 @@ try {
 
     while (-not $backendProc.HasExited -and -not $frontendProc.HasExited) {
         Start-Sleep -Milliseconds 500
+    }
+    if ($backendProc.HasExited) {
+        $backendProc.Refresh()
+        Write-Host "[QuickCheck] Backend exited first (PID $($backendProc.Id), ExitCode $($backendProc.ExitCode))" -ForegroundColor Red
+    }
+    if ($frontendProc.HasExited) {
+        $frontendProc.Refresh()
+        Write-Host "[QuickCheck] Frontend exited first (PID $($frontendProc.Id), ExitCode $($frontendProc.ExitCode))" -ForegroundColor Red
     }
 }
 finally {
