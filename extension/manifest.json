@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QuickCheck Live Bridge",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Zero-proxy live grocery price bridge for Blinkit, Zepto, and Swiggy Instamart.",
   "permissions": [
     "storage",
@@ -14,6 +14,22 @@
     "https://www.swiggy.com/*",
     "http://127.0.0.1:8000/*",
     "http://localhost:8000/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://localhost:5173/*",
+      "http://127.0.0.1:5173/*"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "js": ["bridge_content.js"],
+      "run_at": "document_idle"
+    }
   ],
   "declarative_net_request": {
     "rule_resources": [
