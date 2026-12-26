@@ -4,6 +4,8 @@ from collections.abc import Callable
 from typing import Any
 
 from app.adapters import blinkit, instamart, zepto
+from app.core.cache import CacheService, build_search_key
+from app.core.config import Settings
 from app.schemas.ingest import RawPlatformPayload
 from app.schemas.product import (
     CompareResponse,
@@ -104,3 +106,31 @@ def ingest_raw_payloads(
         platform_statuses=platform_statuses,
         total_latency_ms=total_ms,
     )
+
+
+async def cache_ingested_results(
+    response: CompareResponse,
+    *,
+    cache: CacheService,
+    settings: Settings,
+) -> int:
+    """Write successful, non-empty browser-ingested platform results into CacheService."""
+    bucket = response.location.geo_bucket(settings.geo_bucket_decimals)
+    cached_count = 0
+
+    for status in response.platform_statuses:
+        if not status.ok or not status.items:
+            continue
+        cache_key = build_search_key(
+            status.platform.value,
+            response.query,
+            bucket,
+        )
+        await cache.set_json(
+            cache_key,
+            status.model_dump(mode="json"),
+            ttl_seconds=settings.cache_ttl_seconds,
+        )
+        cached_count += 1
+
+    return cached_count
