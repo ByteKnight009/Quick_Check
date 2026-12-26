@@ -13,6 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import { compareProducts, fetchHealth } from "./api";
+import { compareViaBridge, detectBridge, subscribeBridgeReady } from "./bridge";
 import BasketComparator from "./components/BasketComparator";
 import ProductGroupCard from "./components/ProductGroupCard";
 import { CITY_PRESETS, SAMPLE_QUERIES, getPlatformMeta } from "./constants";
@@ -20,6 +21,8 @@ import { CITY_PRESETS, SAMPLE_QUERIES, getPlatformMeta } from "./constants";
 export default function App() {
   const [health, setHealth] = useState(null);
   const [healthError, setHealthError] = useState(null);
+  const [bridgeVersion, setBridgeVersion] = useState(null);
+  const [useBridge, setUseBridge] = useState(true);
 
   const [activeTab, setActiveTab] = useState("search"); // "search" | "basket"
 
@@ -61,6 +64,26 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    detectBridge().then((info) => {
+      if (active && info.available) {
+        setBridgeVersion(info.version);
+      }
+    });
+    const unsubscribe = subscribeBridgeReady((version) => {
+      if (active) {
+        setBridgeVersion(version);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const bridgeActive = Boolean(bridgeVersion && useBridge);
+
   async function runSearch(searchTerm, { useCache = true } = {}) {
     const cleaned = searchTerm.trim();
     if (!cleaned) return;
@@ -74,17 +97,17 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const data = await compareProducts(
-        {
-          query: cleaned,
-          lat: activeLocation.lat,
-          lon: activeLocation.lon,
-          pincode: activeLocation.pincode,
-          limit: 15,
-          useCache,
-        },
-        controller.signal,
-      );
+      const requestPayload = {
+        query: cleaned,
+        lat: activeLocation.lat,
+        lon: activeLocation.lon,
+        pincode: activeLocation.pincode,
+        limit: 15,
+        useCache,
+      };
+      const data = bridgeActive
+        ? await compareViaBridge(requestPayload, controller.signal)
+        : await compareProducts(requestPayload, controller.signal);
       setResult(data);
     } catch (err) {
       if (err.name !== "AbortError") {
@@ -193,6 +216,29 @@ export default function App() {
               </button>
             </div>
 
+            {bridgeVersion ? (
+              <button
+                type="button"
+                onClick={() => setUseBridge((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                  useBridge
+                    ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20"
+                    : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                }`}
+                title="Toggle zero-proxy fetching via the QuickCheck Chrome/Edge extension"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                Bridge v{bridgeVersion}: {useBridge ? "ON" : "OFF"}
+              </button>
+            ) : (
+              <span
+                className="hidden items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-slate-500 sm:inline-flex"
+                title="Load extension/ unpacked in Chrome or Edge to enable zero-proxy browser fetching"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                Bridge: OFF
+              </span>
+            )}
             {health ? (
               <>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-300">
