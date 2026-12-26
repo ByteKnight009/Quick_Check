@@ -2,7 +2,7 @@
 
 QuickCheck compares real-time quick-commerce grocery prices across **Blinkit**, **Zepto**, and **Swiggy Instamart**. It normalizes different pack sizes to **₹/100g**, **₹/100ml**, or **₹/pc**, clusters matching SKUs across platforms, and compares full grocery baskets for single-app vs. split-order savings.
 
-It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTTP / stdio server**, sharing a single cache and session runtime.
+It exposes a **FastAPI REST API + React UI**, a **FastMCP Streamable HTTP / stdio server**, and an optional **Manifest V3 Browser Bridge extension**, all sharing a single cache and session runtime.
 
 ---
 
@@ -12,8 +12,9 @@ It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTT
 - **Cross-platform SKU matching:** Fuzzy clustering (`rapidfuzz`) with packaging/boilerplate stripping, sub-brand compatibility (`Coca-Cola` ↔ `Diet Coke` / `Coke Zero`), and strict flavor/diet conflict guards.
 - **Real-Cost Basket Comparator:** Compares up to 20 items concurrently, modeling handling, delivery (free at ₹199+), and small-cart fees—plus Zepto Pass / Swiggy One waivers—to recommend **Cheapest Split Order** vs. **Single-App Checkout**.
 - **Geobucket caching:** Shares cached platform results across nearby coordinates (in-memory by default, optional Redis via `REDIS_URL`).
-- **Hybrid WAF session manager:** Uses `impit` for fast TLS-impersonated HTTP requests and mints/caches Zepto's `aws-waf-token` on demand via headless Edge/Chrome/Chromium (isolated on `ProactorEventLoop` on Windows so `uvicorn --reload` works cleanly).
+- **Hybrid WAF session manager:** Uses `impit` for fast TLS-impersonated HTTP requests and mints/caches AWS WAF tokens on demand via headless Edge/Chrome/Chromium (isolated on `ProactorEventLoop` on Windows so `uvicorn --reload` works cleanly).
 - **Mounted MCP server (`/mcp/`):** Exposes `list_supported_platforms`, `compare_prices`, and `get_cheapest_basket` over Streamable HTTP or local stdio.
+- **Browser Bridge (Manifest V3 extension):** Optional zero-proxy Chrome/Brave/Edge extension that fetches Blinkit, Zepto, and Instamart directly from your real browser session (with `Sec-Fetch-*` DNR rules, automatic WAF cookie refresh on `202`, and `8s` per-platform timeouts) and writes results back into the shared backend cache for Single Item, Basket, and MCP.
 
 ---
 
@@ -21,11 +22,11 @@ It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTT
 
 | Platform | Live Mode | Notes |
 | :--- | :--- | :--- |
-| **Blinkit** | Active | Direct `impit` Firefox TLS profile against `/v1/layout/search` |
+| **Blinkit** | Active | Direct `impit` Firefox TLS profile against `/v1/layout/search` (or via Browser Bridge) |
 | **Zepto** | Active | One-time AWS WAF cookie mint via `WafSessionManager`, then fast `impit` calls (~200–500ms warm) |
-| **Swiggy Instamart** | Active | Geo-scoped AWS WAF + location cookie bootstrap via `WafSessionManager`, then fast `impit` calls to `/api/instamart/search/v2` |
+| **Swiggy Instamart** | Active | Geo-scoped AWS WAF + location cookie bootstrap via `WafSessionManager` with HTTP `429` fast-fail (no slow Playwright retry when rate-limited) |
 
-> **Network Note for Live Mode:** Blinkit (Cloudflare) and Zepto (AWS WAF / CloudFront) aggressively block cloud datacenter IPs (AWS, Azure, GCP) and shared VPN/WARP exits with `403`/`429`. Running QuickCheck **locally on a standard Indian residential or mobile connection** works out of the box. If running from outside India or on a cloud server, set `PROXY_URL` to an Indian residential proxy.
+> **Network Note for Live Mode:** Blinkit (Cloudflare) and Zepto (AWS WAF / CloudFront) aggressively block cloud datacenter IPs (AWS, Azure, GCP) and shared VPN/WARP exits with `403`/`429`. Running QuickCheck **locally on a standard Indian residential or mobile connection** works out of the box. If you hit WAF blocks or run from a restricted network, load the included **`extension/` Browser Bridge** in Chrome/Brave/Edge for zero-proxy fetching, or set `PROXY_URL` to an Indian residential proxy.
 
 ---
 
@@ -33,22 +34,24 @@ It exposes both a **FastAPI REST API + React UI** and a **FastMCP Streamable HTT
 
 ```text
 Quick_check/
-├── backend/
-│   ├── app/
-│   │   ├── adapters/        # Blinkit, Zepto, Instamart adapters + mock fixtures
-│   │   ├── api/             # FastAPI REST routes (/api/v1/health, /compare, /basket)
-│   │   ├── core/            # Config, cache, impit HTTP client, WAF session manager
-│   │   ├── mcp/             # FastMCP server mounted at /mcp/ (+ stdio entrypoint)
-│   │   ├── schemas/         # Pydantic v2 models for products & baskets
-│   │   └── services/        # Normalizer, SKU matcher, aggregator, basket comparator
-│   ├── tests/               # Offline unit & API tests (34 tests)
-│   ├── .env.example
-│   └── pyproject.toml
-├── frontend/                # React + Vite + Tailwind CSS v4 web UI
-├── scripts/
-│   └── test_mcp_live.py     # End-to-end Streamable HTTP MCP verification script
-├── Dockerfile
-└── docker-compose.yml       # Single-container app + Redis stack
+|-- backend/
+|   |-- app/
+|   |   |-- adapters/        # Blinkit, Zepto, Instamart adapters + mock fixtures
+|   |   |-- api/             # FastAPI REST routes (/health, /compare, /basket, /ingest/compare)
+|   |   |-- core/            # Config, cache, impit HTTP client, WAF session manager
+|   |   |-- mcp/             # FastMCP server mounted at /mcp/ (+ stdio entrypoint)
+|   |   |-- schemas/         # Pydantic v2 models for products & baskets
+|   |   `-- services/        # Normalizer, SKU matcher, aggregator, basket, browser ingest
+|   |-- tests/               # Offline unit & API tests
+|   |-- .env.example
+|   `-- pyproject.toml
+|-- extension/               # Manifest V3 Browser Bridge (background, content relay, DNR rules, popup)
+|-- frontend/                # React + Vite + Tailwind CSS v4 web UI (+ bridge client)
+|-- scripts/
+|   `-- test_mcp_live.py     # End-to-end Streamable HTTP MCP verification script
+|-- dev.ps1                  # One-command Windows launcher (scoped reload + health check)
+|-- Dockerfile
+`-- docker-compose.yml       # Single-container app + Redis stack
 ```
 
 ---
@@ -62,8 +65,8 @@ Install these before starting:
    - **Windows (PowerShell):** `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
    - **macOS / Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`
 3. **Node.js 18+ (LTS) & npm** (for the React + Vite frontend)
-4. **Chromium-based browser** (for Zepto's on-demand WAF cookie bootstrap):
-   - **Windows:** Pre-installed **Microsoft Edge** or **Google Chrome** is auto-detected—no extra install required.
+4. **Chromium-based browser** (for backend WAF cookie bootstrap and/or the Browser Bridge extension):
+   - **Windows:** Pre-installed **Microsoft Edge**, **Google Chrome**, or **Brave** works out of the box.
    - **macOS / Linux:** Uses installed Chrome if present; otherwise install Playwright's Chromium binary in Step 2 below.
 5. *(Optional)* **Docker Desktop / Docker Engine** if you prefer running the full stack with Redis in one command.
 
@@ -110,11 +113,11 @@ Open `backend/.env` and pick your mode:
 
 - **Mock mode (offline development / testing):** Keep the defaults (`ADAPTER_MODE=mock`).
 - **Live mode (real Blinkit, Zepto & Instamart prices):** Update these lines in `backend/.env`:
-  ```env
-  ADAPTER_MODE=live
-  ENABLED_PLATFORMS=["blinkit","zepto","instamart"]
-  IMPIT_BROWSER_PROFILE=firefox
-  ```
+```env
+ADAPTER_MODE=live
+ENABLED_PLATFORMS=["blinkit","zepto","instamart"]
+IMPIT_BROWSER_PROFILE=firefox
+```
 
 Install Python dependencies and start the server:
 
@@ -124,7 +127,7 @@ uv sync
 # macOS / Linux only (or if neither Edge nor Chrome is installed):
 uv run playwright install chromium
 
-uv run uvicorn app.main:app --reload
+uv run uvicorn app.main:app --reload --reload-dir app
 ```
 
 Verify the backend is healthy by opening **`http://127.0.0.1:8000/api/v1/health`** (interactive Swagger docs are at **`http://127.0.0.1:8000/docs`**).
@@ -143,15 +146,52 @@ Open **`http://localhost:5173`** in your browser. Vite automatically proxies `/a
 
 ---
 
+## Browser Bridge (Zero-Proxy Chrome / Brave / Edge Extension)
+
+QuickCheck includes an optional Manifest V3 extension (`extension/`) that fetches live search JSON directly from your browser session and sends raw payloads to FastAPI for normalization, SKU clustering, and cache warming:
+
+```text
+React UI (http://localhost:5173)
+  |  window.postMessage (Single Item & Basket pre-warm)
+  v
+extension/bridge_content.js --> extension/background.js (MV3 service worker)
+                                  |  - DNR Sec-Fetch-* header rules (rules.json)
+                                  |  - Auto WAF cookie refresh on HTTP 202
+                                  |  - 8s per-platform fetch timeout
+                                  +--> Blinkit / Zepto / Swiggy Instamart
+                                  v
+                        POST /api/v1/ingest/compare
+                                  |
+                                  v
+               Normalizer + SKU Matcher --> CacheService (geo-bucketed)
+                                  |
+                                  +--> Shared by /compare, /basket & /mcp/
+```
+
+### Setup
+
+1. Start the dev stack (`.\dev.ps1 -Mode live` on Windows, or run FastAPI `:8000` + Vite `:5173`).
+2. Open `chrome://extensions`, `brave://extensions`, or `edge://extensions` and enable **Developer mode**.
+3. Click **Load unpacked** and select the `extension/` folder.
+4. Open **`http://localhost:5173`** in that browser—the header auto-detects the extension and displays **`Bridge v0.1.3: ON`** next to **`Backend: LIVE`**.
+
+### Behavior
+
+- **Single Item:** Clicking **Compare** (or **Refresh live**) fetches through the extension and writes successful results straight into the backend cache. Click **`Bridge: ON`** anytime to toggle **`Bridge: OFF`** and use backend `impit` scraping instead.
+- **Basket:** With **Bridge: ON**, items are warmed sequentially through the extension (with a 2-minute per-location warm tracker) before `/api/v1/basket` assembles single-app vs. split-order totals. Switching **Best unit value / Cheapest pack**, **Fees**, or **Zepto Pass / Swiggy One** recomputes immediately from cache without re-fetching.
+- **Standalone Popup:** Click the **QuickCheck Live Bridge** toolbar icon on any tab to run a quick comparison directly inside the popup.
+
+---
+
 ## Optional: Run with Docker Compose (App + Redis)
 
 If you want Redis caching and the production-built frontend served directly from FastAPI on port `8000`:
 
 1. Create `backend/.env` (see Step 2 above).
 2. From the repository root, run:
-   ```bash
-   docker compose up --build
-   ```
+```bash
+docker compose up --build
+```
 3. Open **`http://localhost:8000`**.
 
 ---
@@ -219,7 +259,7 @@ Add this to your client's MCP configuration:
 {
   "mcpServers": {
     "quickcheck": {
-      "url": "[http://127.0.0.1:8000/mcp/](http://127.0.0.1:8000/mcp/)"
+      "url": "http://127.0.0.1:8000/mcp/"
     }
   }
 }
@@ -229,7 +269,7 @@ Add this to your client's MCP configuration:
 
 ## Troubleshooting
 
-- **`HTTP 403` / `HTTP 429` (`BotBlockedError`) in live mode:** Disconnect any VPN or Cloudflare WARP and run from a standard Indian residential/mobile IP, or configure an Indian residential `PROXY_URL` in `backend/.env`.
-- **`Instamart: NotImplementedError`:** Set `ENABLED_PLATFORMS=["blinkit","zepto"]` in `backend/.env` and restart Uvicorn.
-- **First Zepto search takes ~6–15 seconds:** Expected cold start while `WafSessionManager` launches headless Edge/Chrome to mint and cache `aws-waf-token`. Follow-up searches reuse the cached session (~200–500ms).
+- **`HTTP 403` / `HTTP 429` (`BotBlockedError`) in live mode:** Disconnect any VPN or Cloudflare WARP and run from a standard Indian residential/mobile IP, use the **Browser Bridge** extension, or configure an Indian residential `PROXY_URL` in `backend/.env`. Swiggy Instamart `429` responses fast-fail without triggering a slow Playwright retry—wait a few minutes for cooldown if rate-limited during rapid testing.
+- **`Bridge: OFF` even though the extension is installed:** VS Code's embedded browser does not load browser extensions. Open `http://localhost:5173` in Chrome, Brave, or Edge where `extension/` is loaded unpacked. If you just clicked **Reload** on the extension, refresh the `localhost:5173` tab so `bridge_content.js` reconnects.
+- **First Zepto search takes ~6–15 seconds (backend mode):** Expected cold start while `WafSessionManager` launches headless Edge/Chrome to mint and cache `aws-waf-token`. Follow-up searches reuse the cached session (~200–500ms).
 - **Playwright fails to launch a browser on Linux/macOS:** Run `uv run playwright install chromium` (and `uv run playwright install-deps chromium` on Linux).
