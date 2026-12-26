@@ -1,0 +1,163 @@
+const BRIDGE_SOURCE = "quickcheck-bridge";
+const WEBAPP_SOURCE = "quickcheck-webapp";
+const DEFAULT_API_BASE = "http://127.0.0.1:8000";
+
+let seq = 0;
+function nextRequestId() {
+  seq += 1;
+  return `qc-${Date.now()}-${seq}`;
+}
+
+export function getInjectedBridgeVersion() {
+  return document.documentElement.dataset.quickcheckBridge || null;
+}
+
+export function subscribeBridgeReady(onReady) {
+  function handleMessage(event) {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (msg?.source === BRIDGE_SOURCE && msg.type === "QUICKCHECK_BRIDGE_READY") {
+      onReady(msg.version || "installed");
+    }
+  }
+  window.addEventListener("message", handleMessage);
+  return () => window.removeEventListener("message", handleMessage);
+}
+
+export function detectBridge({ timeoutMs = 600 } = {}) {
+  const existing = getInjectedBridgeVersion();
+  if (existing) {
+    return Promise.resolve({ available: true, version: existing });
+  }
+
+  return new Promise((resolve) => {
+    const requestId = nextRequestId();
+    const timer = setTimeout(() => {
+      window.removeEventListener("message", onMessage);
+      resolve({ available: false, version: null });
+    }, timeoutMs);
+
+    function onMessage(event) {
+      if (event.source !== window) return;
+      const msg = event.data;
+      if (msg?.source !== BRIDGE_SOURCE) return;
+      if (
+        msg.type === "QUICKCHECK_BRIDGE_READY" ||
+        (msg.type === "QUICKCHECK_PONG" && msg.requestId === requestId)
+      ) {
+        clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve({ available: true, version: msg.version || "installed" });
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    window.postMessage(
+      { source: WEBAPP_SOURCE, type: "QUICKCHECK_PING", requestId },
+      window.location.origin,
+    );
+  });
+}
+
+function mergeFetchErrors(data, fetchErrors) {
+  const statuses = Array.isArray(data?.platform_statuses) ? [...data.platform_statuses] : [];
+  const seen = new Set(statuses.map((s) => s.platform));
+  for (const [platform, errMsg] of Object.entries(fetchErrors || {})) {
+    if (!seen.has(platform)) {
+      statuses.push({
+        platform,
+        ok: false,
+        items: [],
+        latency_ms: 0,
+        cached: false,
+        error: String(errMsg),
+      });
+    }
+  }
+  return { ...data, platform_statuses: statuses };
+}
+
+export function compareViaBridge(
+  { query, lat, lon, pincode, apiBase = DEFAULT_API_BASE },
+  signal,
+  { timeoutMs = 30000 } = {},
+) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+
+    const requestId = nextRequestId();
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Browser bridge timed out. Check the extension or toggle Bridge OFF."));
+    }, timeoutMs);
+
+    const onMessage = (event) => {
+      if (event.source !== window) return;
+      const msg = event.data;
+      if (
+        msg?.source !== BRIDGE_SOURCE ||
+        msg.type !== "QUICKCHECK_COMPARE_RESULT" ||
+        msg.requestId !== requestId
+      ) {
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      if (!msg.ok) {
+        const rawErr = msg.error || "Browser bridge request failed.";
+        if (rawErr.includes("Extension context invalidated")) {
+          reject(new Error("QuickCheck extension was reloaded - refresh this tab to reconnect."));
+          return;
+        }
+        reject(new Error(rawErr));
+        return;
+      }
+
+      resolve(mergeFetchErrors(msg.data, msg.fetchErrors));
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    window.addEventListener("message", onMessage);
+    window.postMessage(
+      {
+        source: WEBAPP_SOURCE,
+        type: "QUICKCHECK_COMPARE",
+        requestId,
+        payload: {
+          query,
+          lat,
+          lon,
+          pincode: pincode || null,
+          apiBase,
+        },
+      },
+      window.location.origin,
+    );
+  });
+}
