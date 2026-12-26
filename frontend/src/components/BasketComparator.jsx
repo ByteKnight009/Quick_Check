@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { compareBasket } from "../api";
+import { compareViaBridge } from "../bridge";
 import { getPlatformMeta } from "../constants";
 
 const BASKET_PRESETS = [
@@ -87,27 +88,41 @@ function FeeLines({ fees }) {
   );
 }
 
-export default function BasketComparator({ activeLocation }) {
+export default function BasketComparator({ activeLocation, bridgeActive = false }) {
   const [rawText, setRawText] = useState("Amul milk\nMaggi\nTata salt\nCoca Cola");
   const [mode, setMode] = useState("unit"); // "unit" | "pack"
   const [includeFees, setIncludeFees] = useState(true);
   const [freeDeliveryPlatforms, setFreeDeliveryPlatforms] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [bridgeProgress, setBridgeProgress] = useState("");
   const [error, setError] = useState(null);
   const [basket, setBasket] = useState(null);
 
   const abortRef = useRef(null);
+  const warmedAtRef = useRef(new Map());
 
   async function runBasket(
     itemList,
     {
       useCache = true,
+      skipBridgeWarm = false,
       nextMode = mode,
       nextIncludeFees = includeFees,
       nextFreeDelivery = freeDeliveryPlatforms,
     } = {},
   ) {
-    if (itemList.length === 0) return;
+    const uniqueItems = [];
+    const seen = new Set();
+    for (const raw of itemList) {
+      const cleaned = raw.trim();
+      const key = cleaned.toLowerCase();
+      if (cleaned && !seen.has(key)) {
+        seen.add(key);
+        uniqueItems.push(cleaned);
+      }
+      if (uniqueItems.length >= 20) break;
+    }
+    if (uniqueItems.length === 0) return;
 
     if (abortRef.current) {
       abortRef.current.abort();
@@ -116,16 +131,54 @@ export default function BasketComparator({ activeLocation }) {
     abortRef.current = controller;
 
     setLoading(true);
+    setBridgeProgress("");
     setError(null);
     try {
+      const shouldWarmViaBridge = bridgeActive && !skipBridgeWarm;
+      if (shouldWarmViaBridge) {
+        const locKey = `${activeLocation.lat},${activeLocation.lon}`;
+        const now = Date.now();
+        const WARM_TTL_MS = 120_000;
+        const toWarm = useCache
+          ? uniqueItems.filter((item) => {
+              const ts = warmedAtRef.current.get(`${locKey}:${item.toLowerCase()}`);
+              return !ts || now - ts > WARM_TTL_MS;
+            })
+          : uniqueItems;
+
+        for (let i = 0; i < toWarm.length; i += 1) {
+          const item = toWarm[i];
+          setBridgeProgress(`Warming ${i + 1}/${toWarm.length} via Browser Bridge: ${item}...`);
+          try {
+            await compareViaBridge(
+              {
+                query: item,
+                lat: activeLocation.lat,
+                lon: activeLocation.lon,
+                pincode: activeLocation.pincode,
+              },
+              controller.signal,
+            );
+            warmedAtRef.current.set(`${locKey}:${item.toLowerCase()}`, Date.now());
+          } catch (err) {
+            if (err.name === "AbortError" || err.message?.includes("reloaded")) {
+              throw err;
+            }
+          }
+        }
+        if (toWarm.length > 0) {
+          setBridgeProgress("Assembling optimal basket from warmed cache...");
+        }
+      }
+
       const data = await compareBasket(
         {
-          items: itemList.slice(0, 20),
+          items: uniqueItems,
           mode: nextMode,
           lat: activeLocation.lat,
           lon: activeLocation.lon,
           pincode: activeLocation.pincode,
-          useCache,
+          useCache: shouldWarmViaBridge ? true : useCache,
           includeFees: nextIncludeFees,
           freeDeliveryPlatforms: nextFreeDelivery,
         },
@@ -139,6 +192,7 @@ export default function BasketComparator({ activeLocation }) {
     } finally {
       if (abortRef.current === controller) {
         setLoading(false);
+        setBridgeProgress("");
       }
     }
   }
@@ -151,7 +205,7 @@ export default function BasketComparator({ activeLocation }) {
   function handleModeSwitch(nextMode) {
     setMode(nextMode);
     if (basket) {
-      runBasket(parseItemLines(rawText), { useCache: true, nextMode });
+      runBasket(parseItemLines(rawText), { useCache: true, skipBridgeWarm: true, nextMode });
     }
   }
 
@@ -159,7 +213,7 @@ export default function BasketComparator({ activeLocation }) {
     const next = !includeFees;
     setIncludeFees(next);
     if (basket) {
-      runBasket(parseItemLines(rawText), { useCache: true, nextIncludeFees: next });
+      runBasket(parseItemLines(rawText), { useCache: true, skipBridgeWarm: true, nextIncludeFees: next });
     }
   }
 
@@ -169,7 +223,7 @@ export default function BasketComparator({ activeLocation }) {
       : [...freeDeliveryPlatforms, platform];
     setFreeDeliveryPlatforms(next);
     if (basket && includeFees) {
-      runBasket(parseItemLines(rawText), { useCache: true, nextFreeDelivery: next });
+      runBasket(parseItemLines(rawText), { useCache: true, skipBridgeWarm: true, nextFreeDelivery: next });
     }
   }
 
@@ -330,7 +384,7 @@ export default function BasketComparator({ activeLocation }) {
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-            Querying all {parsedItems.length} items concurrently across platforms...
+            {bridgeProgress || `Querying all ${parsedItems.length} items concurrently across platforms...`}
           </div>
           <div className="grid gap-4 sm:grid-cols-4">
             {[1, 2, 3, 4].map((n) => (
