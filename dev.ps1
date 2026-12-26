@@ -59,6 +59,26 @@ try {
     $backendArgs = @("run", "uvicorn", "app.main:app", "--reload", "--reload-dir", "app", "--host", "127.0.0.1", "--port", "8000")
     $backendProc = Start-Process -FilePath "uv" -ArgumentList $backendArgs -WorkingDirectory $BackendDir -NoNewWindow -PassThru
 
+    Write-Host "[QuickCheck] Waiting for backend health check..." -ForegroundColor DarkGray
+    $healthUrl = "http://127.0.0.1:8000/api/v1/health"
+    $backendReady = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        if ($backendProc.HasExited) { break }
+        try {
+            $resp = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 1 -ErrorAction Stop
+            if ($resp.StatusCode -eq 200) {
+                $backendReady = $true
+                break
+            }
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $backendReady -and -not $backendProc.HasExited) {
+        Write-Host "[QuickCheck] Backend still starting; launching Vite anyway..." -ForegroundColor Yellow
+    }
+
     Write-Host "[QuickCheck] Starting React + Vite on http://localhost:5173 ..." -ForegroundColor Green
     $frontendArgs = @("/c", "npm run dev")
     $frontendProc = Start-Process -FilePath "cmd.exe" -ArgumentList $frontendArgs -WorkingDirectory $FrontendDir -NoNewWindow -PassThru
