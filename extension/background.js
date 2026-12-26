@@ -1,19 +1,98 @@
 const DEFAULT_API_BASE = "http://127.0.0.1:8000";
 const ZEPTO_APP_VERSION = "18.3.11";
 const ZEPTO_STORE_TTL_MS = 30 * 60 * 1000;
+const WAF_REFRESH_COOLDOWN_MS = 30 * 1000;
+
+const wafInFlight = new Map();
+const wafLastRefresh = new Map();
+
+class WafChallengeError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "WafChallengeError";
+  }
+}
 
 async function parseJsonOrWaf(resp, label, siteHint) {
   if (resp.status === 202 || resp.headers.get("x-amzn-waf-action")) {
-    throw new Error(`${label} WAF challenge (HTTP 202) ? open ${siteHint} briefly to refresh cookie`);
+    throw new WafChallengeError(
+      `${label} WAF challenge (HTTP 202) - open ${siteHint} briefly to refresh cookie`
+    );
   }
   if (!resp.ok) {
     throw new Error(`${label} HTTP ${resp.status}`);
   }
   const raw = await resp.text();
   if (!raw.trim()) {
-    throw new Error(`${label} returned empty body (WAF cookie expired) ? open ${siteHint} briefly`);
+    throw new WafChallengeError(
+      `${label} returned empty body (WAF cookie expired) - open ${siteHint} briefly`
+    );
   }
   return JSON.parse(raw);
+}
+
+async function refreshWafCookie(platform, url) {
+  const existing = wafInFlight.get(platform);
+  if (existing) return existing;
+
+  const last = wafLastRefresh.get(platform) || 0;
+  if (Date.now() - last < WAF_REFRESH_COOLDOWN_MS) {
+    return false;
+  }
+
+  const job = (async () => {
+    wafLastRefresh.set(platform, Date.now());
+    let tabId = null;
+    try {
+      const tab = await chrome.tabs.create({ url, active: false });
+      tabId = tab?.id ?? null;
+      if (tabId === null) return false;
+
+      await new Promise((resolve) => {
+        const timeout = setTimeout(() => {
+          chrome.tabs.onUpdated.removeListener(onUpdated);
+          resolve();
+        }, 10000);
+
+        function onUpdated(id, info) {
+          if (id === tabId && info.status === "complete") {
+            clearTimeout(timeout);
+            chrome.tabs.onUpdated.removeListener(onUpdated);
+            resolve();
+          }
+        }
+        chrome.tabs.onUpdated.addListener(onUpdated);
+      });
+
+      // Give AWS WAF challenge.js time to complete and set aws-waf-token
+      await new Promise((r) => setTimeout(r, 2500));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (tabId !== null) {
+        chrome.tabs.remove(tabId).catch(() => {});
+      }
+      wafInFlight.delete(platform);
+    }
+  })();
+
+  wafInFlight.set(platform, job);
+  return job;
+}
+
+async function withWafRetry(platform, bootstrapUrl, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof WafChallengeError) {
+      const refreshed = await refreshWafCookie(platform, bootstrapUrl);
+      if (refreshed) {
+        return await fn();
+      }
+    }
+    throw err;
+  }
 }
 
 async function fetchBlinkit(query, lat, lon) {
@@ -111,6 +190,7 @@ async function resolveZeptoStore(lat, lon, ids) {
     headers: buildZeptoHeaders(ids),
   });
   const data = await parseJsonOrWaf(resp, "Zepto store lookup", "zepto.com");
+
   const ssr = data?.storeServiceableResponse;
   if (!ssr || !ssr.serviceable || !ssr.storeId) {
     throw new Error("Zepto unserviceable at this location");
@@ -129,7 +209,7 @@ async function resolveZeptoStore(lat, lon, ids) {
   return store;
 }
 
-async function fetchZepto(query, lat, lon) {
+async function fetchZeptoOnce(query, lat, lon) {
   const t0 = performance.now();
   const ids = await getZeptoIds();
   const store = await resolveZeptoStore(lat, lon, ids);
@@ -157,7 +237,11 @@ async function fetchZepto(query, lat, lon) {
   };
 }
 
-async function fetchInstamart(query) {
+function fetchZepto(query, lat, lon) {
+  return withWafRetry("zepto", "https://www.zepto.com/", () => fetchZeptoOnce(query, lat, lon));
+}
+
+async function fetchInstamartOnce(query) {
   const t0 = performance.now();
   const url =
     "https://www.swiggy.com/api/instamart/search/v2?offset=0&ageConsent=false&voiceSearchTrackingId=&storeId=&primaryStoreId=&secondaryStoreId=";
@@ -177,22 +261,23 @@ async function fetchInstamart(query) {
       is_pre_search_tag: false,
     }),
   });
-  if (resp.status === 202 || resp.headers.get("x-amzn-waf-action")) {
-    throw new Error("Instamart WAF challenge (HTTP 202) — open swiggy.com/instamart briefly to refresh cookie");
+  const payload = await parseJsonOrWaf(resp, "Instamart", "swiggy.com/instamart");
+  const status = payload?.statusCode ?? payload?.data?.statusCode;
+  if (status === 429 || status === 403) {
+    throw new Error(`Instamart gate (statusCode ${status}) - rate-limited or blocked`);
   }
-  if (!resp.ok) {
-    throw new Error(`Instamart HTTP ${resp.status}`);
+  if (!payload?.data || typeof payload.data !== "object") {
+    throw new Error("Instamart returned no data object (check Swiggy location cookie)");
   }
-  const rawText = await resp.text();
-  if (!rawText.trim()) {
-    throw new Error("Instamart returned empty body (WAF cookie expired) — open swiggy.com/instamart briefly");
-  }
-  const payload = JSON.parse(rawText);
   return {
     platform: "instamart",
     payload,
     latency_ms: Math.round(performance.now() - t0),
   };
+}
+
+function fetchInstamart(query) {
+  return withWafRetry("instamart", "https://www.swiggy.com/instamart", () => fetchInstamartOnce(query));
 }
 
 async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
@@ -220,7 +305,7 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
     throw new Error(
       `All browser fetches failed (${Object.entries(fetchErrors)
         .map(([k, v]) => `${k}: ${v}`)
-        .join("; ")}). Open blinkit.com / zepto.com / swiggy.com/instamart once in a normal tab if cookies are missing.`
+        .join("; ")}).`
     );
   }
 
@@ -247,6 +332,20 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type !== "QUICKCHECK_COMPARE") {
+    return false;
+  }
+  runBridgeCompare(message.payload)
+    .then((res) => sendResponse({ ok: true, ...res }))
+    .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+  return true;
+});
+
+chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "QUICKCHECK_PING") {
+    sendResponse({ ok: true, version: chrome.runtime.getManifest().version });
+    return false;
+  }
   if (message?.type !== "QUICKCHECK_COMPARE") {
     return false;
   }
