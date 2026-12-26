@@ -29,3 +29,6 @@ frontend/dist/
 
 # Chrome/Edge generated DNR ruleset cache
 extension/_metadata/
+
+# Chrome/Edge generated DNR ruleset cache
+extension/_metadata/
