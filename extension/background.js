@@ -2,6 +2,23 @@ const DEFAULT_API_BASE = "http://127.0.0.1:8000";
 const ZEPTO_APP_VERSION = "18.3.11";
 const ZEPTO_STORE_TTL_MS = 30 * 60 * 1000;
 const WAF_REFRESH_COOLDOWN_MS = 30 * 1000;
+const FETCH_TIMEOUT_MS = 8000;
+const INGEST_TIMEOUT_MS = 10000;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS, label = "Request") {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const wafInFlight = new Map();
 const wafLastRefresh = new Map();
@@ -52,7 +69,7 @@ async function refreshWafCookie(platform, url) {
         const timeout = setTimeout(() => {
           chrome.tabs.onUpdated.removeListener(onUpdated);
           resolve();
-        }, 10000);
+        }, 7000);
 
         function onUpdated(id, info) {
           if (id === tabId && info.status === "complete") {
@@ -98,18 +115,23 @@ async function withWafRetry(platform, bootstrapUrl, fn) {
 async function fetchBlinkit(query, lat, lon) {
   const t0 = performance.now();
   const url = `https://blinkit.com/v1/layout/search?q=${encodeURIComponent(query)}&search_type=type_to_search`;
-  const resp = await fetch(url, {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      "Accept": "application/json, text/plain, */*",
-      "Content-Type": "application/json",
-      "app_client": "consumer_web",
-      "lat": String(lat),
-      "lon": String(lon),
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "app_client": "consumer_web",
+        "lat": String(lat),
+        "lon": String(lon),
+      },
+      body: JSON.stringify({}),
     },
-    body: JSON.stringify({}),
-  });
+    FETCH_TIMEOUT_MS,
+    "Blinkit"
+  );
   if (!resp.ok) {
     throw new Error(`Blinkit HTTP ${resp.status}`);
   }
@@ -184,11 +206,16 @@ async function resolveZeptoStore(lat, lon, ids) {
     enforce_platform_type: "DESKTOP",
   });
 
-  const resp = await fetch(`https://bff-gateway.zepto.com/lms/api/v2/get_page?${params}`, {
-    method: "GET",
-    credentials: "include",
-    headers: buildZeptoHeaders(ids),
-  });
+  const resp = await fetchWithTimeout(
+    `https://bff-gateway.zepto.com/lms/api/v2/get_page?${params}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: buildZeptoHeaders(ids),
+    },
+    FETCH_TIMEOUT_MS,
+    "Zepto store lookup"
+  );
   const data = await parseJsonOrWaf(resp, "Zepto store lookup", "zepto.com");
 
   const ssr = data?.storeServiceableResponse;
@@ -220,13 +247,15 @@ async function fetchZeptoOnce(query, lat, lon) {
     pageNumber: "0",
   });
 
-  const resp = await fetch(
+  const resp = await fetchWithTimeout(
     `https://bff-gateway.zepto.com/search-federator-service/api/v1/search?${params}`,
     {
       method: "GET",
       credentials: "include",
       headers: buildZeptoHeaders(ids, store),
-    }
+    },
+    FETCH_TIMEOUT_MS,
+    "Zepto search"
   );
   const payload = await parseJsonOrWaf(resp, "Zepto search", "zepto.com");
   return {
@@ -245,22 +274,27 @@ async function fetchInstamartOnce(query) {
   const t0 = performance.now();
   const url =
     "https://www.swiggy.com/api/instamart/search/v2?offset=0&ageConsent=false&voiceSearchTrackingId=&storeId=&primaryStoreId=&secondaryStoreId=";
-  const resp = await fetch(url, {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      "Accept": "*/*",
-      "Content-Type": "application/json",
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        facets: [],
+        sortAttribute: "",
+        query,
+        search_results_offset: "0",
+        page_type: "INSTAMART_SEARCH_PAGE",
+        is_pre_search_tag: false,
+      }),
     },
-    body: JSON.stringify({
-      facets: [],
-      sortAttribute: "",
-      query,
-      search_results_offset: "0",
-      page_type: "INSTAMART_SEARCH_PAGE",
-      is_pre_search_tag: false,
-    }),
-  });
+    FETCH_TIMEOUT_MS,
+    "Instamart"
+  );
   const payload = await parseJsonOrWaf(resp, "Instamart", "swiggy.com/instamart");
   const status = payload?.statusCode ?? payload?.data?.statusCode;
   if (status === 429 || status === 403) {
@@ -309,18 +343,23 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
     );
   }
 
-  const ingestResp = await fetch(`${base}/api/v1/ingest/compare`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      query,
-      lat,
-      lon,
-      pincode: pincode || null,
-      limit_per_platform: 15,
-      payloads,
-    }),
-  });
+  const ingestResp = await fetchWithTimeout(
+    `${base}/api/v1/ingest/compare`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query,
+        lat,
+        lon,
+        pincode: pincode || null,
+        limit_per_platform: 15,
+        payloads,
+      }),
+    },
+    INGEST_TIMEOUT_MS,
+    "Backend ingest"
+  );
 
   if (!ingestResp.ok) {
     const detail = await ingestResp.text();
