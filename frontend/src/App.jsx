@@ -252,11 +252,11 @@ export default function App() {
               <>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-300">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Backend: {health.adapter_mode.toUpperCase()}
+                  {bridgeActive ? "Source: LIVE (Bridge)" : "Backend: " + health.adapter_mode.toUpperCase()}
                 </span>
                 <span className="hidden items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 sm:inline-flex">
                   <Database className="h-3.5 w-3.5 text-slate-400" />
-                  Cache: {health.cache_backend}
+                  {bridgeActive ? "Cache: Local browser" : "Cache: " + health.cache_backend}
                 </span>
               </>
             ) : healthError ? (
@@ -402,7 +402,7 @@ export default function App() {
               <div className="mt-6 space-y-4">
                 <div className="flex items-center gap-2 text-xs text-slate-400">
                   <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                  Fetching live prices across platforms (first Zepto request warms up WAF session ~6–10s, follow-up searches take &lt;1s)...
+                  {bridgeActive ? "Fetching live prices straight from your browser across Blinkit, Zepto, and Instamart..." : health?.adapter_mode === "mock" ? "Loading demo prices..." : "Fetching live prices across platforms (first Zepto request may take ~6-10s)..."}
                 </div>
                 <div className="grid gap-4 md:grid-cols-2">
                   {[1, 2, 3, 4].map((n) => (
