@@ -1,6 +1,11 @@
 const BRIDGE_SOURCE = "quickcheck-bridge";
 const WEBAPP_SOURCE = "quickcheck-webapp";
-const DEFAULT_API_BASE = "http://127.0.0.1:8000";
+const DEFAULT_API_BASE =
+  typeof window !== "undefined" &&
+  window.location.hostname !== "localhost" &&
+  window.location.hostname !== "127.0.0.1"
+    ? window.location.origin
+    : "http://127.0.0.1:8000";
 
 let seq = 0;
 function nextRequestId() {
