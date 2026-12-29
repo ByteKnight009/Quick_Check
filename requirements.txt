@@ -1,0 +1,7 @@
+fastapi
+fastmcp
+impit
+pydantic-settings
+python-dotenv
+rapidfuzz
+redis
