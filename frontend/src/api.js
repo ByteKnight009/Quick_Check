@@ -53,7 +53,7 @@ export async function compareProducts(
 }
 
 export async function compareBasket(
-  { items, mode = "pack", lat, lon, pincode, useCache = true, includeFees = true, freeDeliveryPlatforms = [] },
+  { items, mode = "pack", lat, lon, pincode, useCache = true, includeFees = true, freeDeliveryPlatforms = [], prefetchedComparisons = null },
   signal,
 ) {
   const body = {
@@ -69,6 +69,9 @@ export async function compareBasket(
   }
   if (pincode && /^\d{6}$/.test(pincode)) {
     body.pincode = pincode;
+  }
+  if (prefetchedComparisons && Object.keys(prefetchedComparisons).length > 0) {
+    body.prefetched_comparisons = prefetchedComparisons;
   }
 
   const resp = await fetch(`${API_BASE}/basket`, {
