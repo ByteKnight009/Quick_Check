@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { compareBasket } from "../api";
 import { compareViaBridge } from "../bridge";
+import { getLocalCompare, setLocalCompare } from "../localCache";
 import { getPlatformMeta } from "../constants";
 
 const BASKET_PRESETS = [
