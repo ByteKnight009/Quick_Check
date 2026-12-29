@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.product import LocationContext
+from app.schemas.product import CompareResponse, LocationContext
 
 BasketMode = Literal["pack", "unit"]
 CheckoutStrategy = Literal["single", "split"]
@@ -26,6 +26,7 @@ class BasketRequest(BaseModel):
     use_cache: bool = True
     include_fees: bool = True
     free_delivery_platforms: list[str] = Field(default_factory=list)
+    prefetched_comparisons: dict[str, CompareResponse] = Field(default_factory=dict)
 
 
 class BasketOption(BaseModel):
