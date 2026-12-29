@@ -1,3 +1,4 @@
+import os
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -140,6 +141,7 @@ async def compare_grocery_basket(
             use_cache=body.use_cache,
             include_fees=body.include_fees,
             free_delivery_platforms=body.free_delivery_platforms,
+            prefetched_comparisons=body.prefetched_comparisons,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -163,5 +165,6 @@ async def ingest_browser_payloads(
         body.payloads,
         limit_per_platform=body.limit_per_platform,
     )
-    await cache_ingested_results(response, cache=cache, settings=settings)
+    if not os.getenv("VERCEL"):
+        await cache_ingested_results(response, cache=cache, settings=settings)
     return response
