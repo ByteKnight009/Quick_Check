@@ -134,23 +134,26 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
     setBridgeProgress("");
     setError(null);
     try {
-      const shouldWarmViaBridge = bridgeActive && !skipBridgeWarm;
-      if (shouldWarmViaBridge) {
-        const locKey = `${activeLocation.lat},${activeLocation.lon}`;
-        const now = Date.now();
-        const WARM_TTL_MS = 120_000;
-        const toWarm = useCache
-          ? uniqueItems.filter((item) => {
-              const ts = warmedAtRef.current.get(`${locKey}:${item.toLowerCase()}`);
-              return !ts || now - ts > WARM_TTL_MS;
-            })
-          : uniqueItems;
+      const prefetchedComparisons = {};
+      if (bridgeActive) {
+        const toFetch = [];
+        for (const item of uniqueItems) {
+          const cached =
+            useCache || skipBridgeWarm
+              ? getLocalCompare("bridge", activeLocation, item)
+              : null;
+          if (cached) {
+            prefetchedComparisons[item.toLowerCase()] = cached;
+          } else if (!skipBridgeWarm) {
+            toFetch.push(item);
+          }
+        }
 
-        for (let i = 0; i < toWarm.length; i += 1) {
-          const item = toWarm[i];
-          setBridgeProgress(`Warming ${i + 1}/${toWarm.length} via Browser Bridge: ${item}...`);
+        for (let i = 0; i < toFetch.length; i += 1) {
+          const item = toFetch[i];
+          setBridgeProgress(`Fetching ${i + 1}/${toFetch.length} via Browser Bridge: ${item}...`);
           try {
-            await compareViaBridge(
+            const fetched = await compareViaBridge(
               {
                 query: item,
                 lat: activeLocation.lat,
@@ -159,18 +162,20 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
               },
               controller.signal,
             );
-            warmedAtRef.current.set(`${locKey}:${item.toLowerCase()}`, Date.now());
+            setLocalCompare("bridge", activeLocation, item, fetched);
+            prefetchedComparisons[item.toLowerCase()] = fetched;
           } catch (err) {
             if (err.name === "AbortError" || err.message?.includes("reloaded")) {
               throw err;
             }
           }
         }
-        if (toWarm.length > 0) {
-          setBridgeProgress("Assembling optimal basket from warmed cache...");
+        if (toFetch.length > 0) {
+          setBridgeProgress("Assembling optimal basket from your local cache...");
         }
       }
 
+      const hasPrefetched = Object.keys(prefetchedComparisons).length > 0;
       const data = await compareBasket(
         {
           items: uniqueItems,
@@ -178,9 +183,10 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
           lat: activeLocation.lat,
           lon: activeLocation.lon,
           pincode: activeLocation.pincode,
-          useCache: shouldWarmViaBridge ? true : useCache,
+          useCache: hasPrefetched ? true : useCache,
           includeFees: nextIncludeFees,
           freeDeliveryPlatforms: nextFreeDelivery,
+          prefetchedComparisons: hasPrefetched ? prefetchedComparisons : null,
         },
         controller.signal,
       );
