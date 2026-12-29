@@ -13,7 +13,12 @@ from app.schemas.basket import (
     SinglePlatformBasket,
     SplitPlatformCart,
 )
-from app.schemas.product import LocationContext, Platform, ProductListing
+from app.schemas.product import (
+    CompareResponse,
+    LocationContext,
+    Platform,
+    ProductListing,
+)
 from app.services.aggregator import PriceAggregator
 
 
@@ -133,6 +138,7 @@ async def compare_basket(
     use_cache: bool = True,
     include_fees: bool = True,
     free_delivery_platforms: list[str] | None = None,
+    prefetched_comparisons: dict[str, CompareResponse] | None = None,
 ) -> BasketResponse:
     """Compare a multi-item grocery list for split-order vs. single-platform checkout."""
     started = time.perf_counter()
@@ -155,17 +161,24 @@ async def compare_basket(
         p.strip().lower() for p in (free_delivery_platforms or []) if p and p.strip()
     }
 
-    responses = await asyncio.gather(
-        *[
-            aggregator.compare(
-                item,
-                location,
-                limit_per_platform=10,
-                use_cache=use_cache,
-            )
-            for item in cleaned_items
-        ]
-    )
+    prefetched_map = {
+        k.strip().lower(): v
+        for k, v in (prefetched_comparisons or {}).items()
+        if k and k.strip()
+    }
+
+    async def _resolve_item(item: str):
+        prefetched = prefetched_map.get(item.lower())
+        if prefetched is not None:
+            return prefetched
+        return await aggregator.compare(
+            item,
+            location,
+            limit_per_platform=10,
+            use_cache=use_cache,
+        )
+
+    responses = await asyncio.gather(*[_resolve_item(item) for item in cleaned_items])
 
     enabled_plats = [
         Platform(p)
@@ -297,7 +310,7 @@ async def compare_basket(
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     return BasketResponse(
         location=location,
-        adapter_mode=settings.adapter_mode,
+        adapter_mode="live" if (settings.adapter_mode == "live" or bool(prefetched_map)) else "mock",
         mode=mode,
         include_fees=include_fees,
         item_count=len(cleaned_items),
