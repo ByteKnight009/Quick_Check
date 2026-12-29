@@ -105,9 +105,16 @@ export default function App() {
         limit: 15,
         useCache,
       };
-      const data = bridgeActive
-        ? await compareViaBridge(requestPayload, controller.signal)
-        : await compareProducts(requestPayload, controller.signal);
+      const cacheScope = bridgeActive ? "bridge" : "api";
+      let data = useCache
+        ? getLocalCompare(cacheScope, activeLocation, cleaned)
+        : null;
+      if (!data) {
+        data = bridgeActive
+          ? await compareViaBridge(requestPayload, controller.signal)
+          : await compareProducts(requestPayload, controller.signal);
+        setLocalCompare(cacheScope, activeLocation, cleaned, data);
+      }
       setResult(data);
     } catch (err) {
       if (err.name !== "AbortError") {
