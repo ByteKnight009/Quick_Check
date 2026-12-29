@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { compareProducts, fetchHealth } from "./api";
 import { compareViaBridge, detectBridge, subscribeBridgeReady } from "./bridge";
+import { getLocalCompare, setLocalCompare } from "./localCache";
 import BasketComparator from "./components/BasketComparator";
 import ProductGroupCard from "./components/ProductGroupCard";
 import { CITY_PRESETS, SAMPLE_QUERIES, getPlatformMeta } from "./constants";
