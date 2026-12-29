@@ -4,6 +4,18 @@ const ZEPTO_STORE_TTL_MS = 30 * 60 * 1000;
 const WAF_REFRESH_COOLDOWN_MS = 30 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
 const INGEST_TIMEOUT_MS = 10000;
+const PLATFORM_TASK_TIMEOUT_MS = 12000;
+
+function withHardTimeout(promise, timeoutMs, label) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(label + " timed out after " + Math.round(timeoutMs / 1000) + "s")),
+      timeoutMs
+    );
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS, label = "Request") {
   const controller = new AbortController();
@@ -39,7 +51,7 @@ async function parseJsonOrWaf(resp, label, siteHint) {
   if (!resp.ok) {
     throw new Error(`${label} HTTP ${resp.status}`);
   }
-  const raw = await resp.text();
+  const raw = await withHardTimeout(resp.text(), FETCH_TIMEOUT_MS, label + " body");
   if (!raw.trim()) {
     throw new WafChallengeError(
       `${label} returned empty body (WAF cookie expired) - open ${siteHint} briefly`
@@ -135,7 +147,7 @@ async function fetchBlinkit(query, lat, lon) {
   if (!resp.ok) {
     throw new Error(`Blinkit HTTP ${resp.status}`);
   }
-  const payload = await resp.json();
+  const payload = await withHardTimeout(resp.json(), FETCH_TIMEOUT_MS, "Blinkit body");
   return {
     platform: "blinkit",
     payload,
@@ -322,7 +334,7 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
     { platform: "instamart", fn: () => fetchInstamart(query) },
   ];
 
-  const settled = await Promise.allSettled(tasks.map((t) => t.fn()));
+  const settled = await Promise.allSettled(tasks.map((t) => withHardTimeout(t.fn(), PLATFORM_TASK_TIMEOUT_MS, t.platform)));
   const payloads = [];
   const fetchErrors = {};
 
@@ -366,7 +378,7 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
     throw new Error(`Backend ingest failed (${ingestResp.status}): ${detail.slice(0, 200)}`);
   }
 
-  const data = await ingestResp.json();
+  const data = await withHardTimeout(ingestResp.json(), INGEST_TIMEOUT_MS, "Backend ingest body");
   return { data, fetchErrors };
 }
 
