@@ -16,6 +16,7 @@ import { compareProducts, fetchHealth } from "./api";
 import { compareViaBridge, detectBridge, subscribeBridgeReady } from "./bridge";
 import { getLocalCompare, setLocalCompare } from "./localCache";
 import BasketComparator from "./components/BasketComparator";
+import BridgeSetupBanner from "./components/BridgeSetupBanner";
 import ProductGroupCard from "./components/ProductGroupCard";
 import { CITY_PRESETS, SAMPLE_QUERIES, getPlatformMeta } from "./constants";
 
@@ -302,6 +303,11 @@ export default function App() {
             {gpsStatus && <span className="text-xs text-amber-300">{gpsStatus}</span>}
           </div>
         )}
+
+        <BridgeSetupBanner
+          bridgeActive={bridgeActive}
+          bridgeInstalled={Boolean(bridgeVersion)}
+        />
 
         {activeTab === "basket" ? (
           <BasketComparator activeLocation={activeLocation} bridgeActive={bridgeActive} />
