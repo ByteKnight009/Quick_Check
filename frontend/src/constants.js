@@ -36,6 +36,18 @@ export const PLATFORM_META = {
     dotClass: "bg-orange-400",
     accentBorder: "border-orange-400/40",
   },
+  bigbasket: {
+    name: "BigBasket",
+    badgeClass: "bg-lime-500/15 text-lime-300 border-lime-500/30",
+    dotClass: "bg-lime-400",
+    accentBorder: "border-lime-400/40",
+  },
+  flipkart_minutes: {
+    name: "FK Minutes",
+    badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    dotClass: "bg-sky-400",
+    accentBorder: "border-sky-400/40",
+  },
 };
 
 export function getPlatformMeta(platform) {
