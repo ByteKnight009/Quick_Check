@@ -402,7 +402,7 @@ export default function App() {
               <div className="mt-6 space-y-4">
                 <div className="flex items-center gap-2 text-xs text-slate-400">
                   <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                  {bridgeActive ? "Fetching live prices straight from your browser across Blinkit, Zepto, and Instamart..." : health?.adapter_mode === "mock" ? "Loading demo prices..." : "Fetching live prices across platforms (first Zepto request may take ~6-10s)..."}
+                  {bridgeActive ? "Fetching live prices straight from your browser across Blinkit, Zepto, Instamart, BigBasket, and Flipkart Minutes..." : health?.adapter_mode === "mock" ? "Loading demo prices..." : "Fetching live prices across platforms (first Zepto request may take ~6-10s)..."}
                 </div>
                 <div className="grid gap-4 md:grid-cols-2">
                   {[1, 2, 3, 4].map((n) => (
