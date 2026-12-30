@@ -32,6 +32,8 @@ const BASKET_PRESETS = [
 const MEMBERSHIP_PASSES = [
   { platform: "zepto", label: "Zepto Pass" },
   { platform: "instamart", label: "Swiggy One" },
+  { platform: "bigbasket", label: "bbstar" },
+  { platform: "flipkart_minutes", label: "Flipkart VIP" },
 ];
 
 function formatInr(amount) {
