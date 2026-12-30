@@ -165,7 +165,7 @@ async def compare_prices(
     *,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Compare normalized prices (total and per-100g/ml/pc) across Blinkit, Zepto, and Instamart."""
+    """Compare normalized prices (total and per-100g/ml/pc) across Blinkit, Zepto, Instamart, BigBasket, and Flipkart Minutes."""
     return await _compare_prices_impl(
         query=query,
         lat=lat,
