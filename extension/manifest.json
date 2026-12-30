@@ -6,7 +6,8 @@
     "permissions":  [
                         "storage",
                         "declarativeNetRequestWithHostAccess",
-                        "scripting"
+                        "scripting",
+                        "offscreen"
                     ],
     "host_permissions":  [
                              "https://blinkit.com/*",
@@ -36,6 +37,17 @@
                                            "bridge_content.js"
                                        ],
                                 "run_at":  "document_idle"
+                            },
+                            {
+                                "matches":  [
+                                                "https://www.bigbasket.com/*"
+                                            ],
+                                "js":  [
+                                           "bb-frame-bridge.js"
+                                       ],
+                                "all_frames":  true,
+                                "world":  "MAIN",
+                                "run_at":  "document_start"
                             }
                         ],
     "declarative_net_request":  {
