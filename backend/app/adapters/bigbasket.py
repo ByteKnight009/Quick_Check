@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from typing import Any, Literal
 from urllib.parse import quote_plus
@@ -8,6 +9,8 @@ from app.adapters.base import BaseAdapter
 from app.core.http_client import QuickCheckHttpClient
 from app.schemas.product import LocationContext, Platform, ProductListing
 from app.services.normalizer import normalize_listing
+
+logger = logging.getLogger(__name__)
 
 _BB_LISTING_URL = "https://www.bigbasket.com/listing-svc/v2/products"
 _BB_HTML_URL = "https://www.bigbasket.com/ps/"
@@ -258,8 +261,16 @@ class BigBasketAdapter(BaseAdapter):
             items = parse_bigbasket_payload(payload, limit=limit)
             if items:
                 return items
-        except Exception:
-            pass
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            logger.debug(
+                "BigBasket API attempt failed; falling back to HTML: %s",
+                exc,
+            )
 
         html = await self.http_client.get_text(
             _BB_HTML_URL,
