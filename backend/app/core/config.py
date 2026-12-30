@@ -47,7 +47,7 @@ class Settings(BaseSettings):
 
     # Platforms active in Phase 1
     enabled_platforms: list[str] = Field(
-        default_factory=lambda: ["blinkit", "zepto", "instamart", "bigbasket", "flipkart_minutes"]
+        default_factory=lambda: ["blinkit", "zepto", "instamart", "bigbasket"]
     )
 
     # Optional static UI serving (used in Docker / single-container deployments)
