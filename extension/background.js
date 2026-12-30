@@ -326,12 +326,130 @@ function fetchInstamart(query) {
   return withWafRetry("instamart", "https://www.swiggy.com/instamart", () => fetchInstamartOnce(query));
 }
 
+const FK_WEB_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FKUA/website/42/website/Desktop";
+
+async function fetchBigBasketOnce(query) {
+  const t0 = performance.now();
+  const apiUrl = `https://www.bigbasket.com/listing-svc/v2/products?type=ps&slug=${encodeURIComponent(query)}&page=1&bucket_id=0`;
+
+  try {
+    const resp = await fetchWithTimeout(
+      apiUrl,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          "Accept": "application/json, text/plain, */*",
+          "X-Channel": "BB-WEB",
+        },
+      },
+      FETCH_TIMEOUT_MS,
+      "BigBasket API"
+    );
+    if (resp.ok) {
+      const raw = await withHardTimeout(resp.text(), FETCH_TIMEOUT_MS, "BigBasket API body");
+      if (raw.trim().startsWith("{")) {
+        const data = JSON.parse(raw);
+        if (Array.isArray(data?.tabs) || Array.isArray(data?.products)) {
+          return {
+            platform: "bigbasket",
+            payload: data,
+            latency_ms: Math.round(performance.now() - t0),
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to SSR HTML __NEXT_DATA__
+  }
+
+  const htmlUrl = `https://www.bigbasket.com/ps/?q=${encodeURIComponent(query)}`;
+  const htmlResp = await fetchWithTimeout(
+    htmlUrl,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: { "Accept": "text/html,application/xhtml+xml" },
+    },
+    FETCH_TIMEOUT_MS,
+    "BigBasket page"
+  );
+  if (htmlResp.status === 403 || htmlResp.status === 202) {
+    throw new WafChallengeError(`BigBasket HTTP ${htmlResp.status} - open bigbasket.com briefly`);
+  }
+  if (!htmlResp.ok) {
+    throw new Error(`BigBasket HTTP ${htmlResp.status}`);
+  }
+  const html = await withHardTimeout(htmlResp.text(), FETCH_TIMEOUT_MS, "BigBasket page body");
+  const match = html.match(/<script[^>]+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!match) {
+    throw new WafChallengeError("BigBasket missing __NEXT_DATA__ (open bigbasket.com briefly)");
+  }
+  return {
+    platform: "bigbasket",
+    payload: JSON.parse(match[1]),
+    latency_ms: Math.round(performance.now() - t0),
+  };
+}
+
+function fetchBigBasket(query) {
+  return withWafRetry("bigbasket", "https://www.bigbasket.com/", () => fetchBigBasketOnce(query));
+}
+
+async function fetchFlipkartMinutesOnce(query, pincode) {
+  const t0 = performance.now();
+  const pin = pincode ? String(pincode).trim() : "560001";
+  const resp = await fetchWithTimeout(
+    "https://1.rome.api.flipkart.com/api/4/page/fetch",
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+        "X-User-Agent": FK_WEB_UA,
+      },
+      body: JSON.stringify({
+        pageUri: `/search?q=${encodeURIComponent(query)}&marketplace=HYPERLOCAL`,
+        locationContext: { pincode: pin },
+        isReloadRequest: true,
+      }),
+    },
+    FETCH_TIMEOUT_MS,
+    "Flipkart Minutes"
+  );
+  if (resp.status === 403 || resp.status === 401 || resp.status === 406) {
+    throw new WafChallengeError(`Flipkart Minutes HTTP ${resp.status} - open flipkart.com briefly`);
+  }
+  const payload = await parseJsonOrWaf(
+    resp,
+    "Flipkart Minutes",
+    "flipkart.com/flipkart-minutes-store?marketplace=HYPERLOCAL"
+  );
+  return {
+    platform: "flipkart_minutes",
+    payload,
+    latency_ms: Math.round(performance.now() - t0),
+  };
+}
+
+function fetchFlipkartMinutes(query, pincode) {
+  return withWafRetry(
+    "flipkart_minutes",
+    "https://www.flipkart.com/flipkart-minutes-store?marketplace=HYPERLOCAL",
+    () => fetchFlipkartMinutesOnce(query, pincode)
+  );
+}
+
 async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
   const base = (apiBase || DEFAULT_API_BASE).replace(/\/+$/, "");
   const tasks = [
     { platform: "blinkit", fn: () => fetchBlinkit(query, lat, lon) },
     { platform: "zepto", fn: () => fetchZepto(query, lat, lon) },
     { platform: "instamart", fn: () => fetchInstamart(query) },
+    { platform: "bigbasket", fn: () => fetchBigBasket(query) },
+    { platform: "flipkart_minutes", fn: () => fetchFlipkartMinutes(query, pincode) },
   ];
 
   const settled = await Promise.allSettled(tasks.map((t) => withHardTimeout(t.fn(), PLATFORM_TASK_TIMEOUT_MS, t.platform)));
