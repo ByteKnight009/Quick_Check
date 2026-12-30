@@ -52,23 +52,5 @@
       "urlFilter": "||www.bigbasket.com/listing-svc/",
       "resourceTypes": ["xmlhttprequest", "other"]
     }
-  },
-  {
-    "id": 4,
-    "priority": 1,
-    "action": {
-      "type": "modifyHeaders",
-      "requestHeaders": [
-        { "header": "origin", "operation": "set", "value": "https://www.flipkart.com" },
-        { "header": "referer", "operation": "set", "value": "https://www.flipkart.com/" },
-        { "header": "sec-fetch-site", "operation": "set", "value": "same-site" },
-        { "header": "sec-fetch-mode", "operation": "set", "value": "cors" },
-        { "header": "sec-fetch-dest", "operation": "set", "value": "empty" }
-      ]
-    },
-    "condition": {
-      "urlFilter": "||1.rome.api.flipkart.com/",
-      "resourceTypes": ["xmlhttprequest", "other"]
-    }
   }
 ]
