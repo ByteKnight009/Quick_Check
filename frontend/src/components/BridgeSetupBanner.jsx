@@ -12,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 
-const EXT_VERSION = "0.2.0";
+const EXT_VERSION = "0.2.1";
 const DISMISS_KEY = "qc_bridge_banner_dismissed_v1";
 
 const BROWSER_URLS = {
