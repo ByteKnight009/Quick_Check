@@ -40,14 +40,14 @@ class Settings(BaseSettings):
     impit_browser_profile: str = "firefox"
     request_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     max_retries: int = Field(default=2, ge=0, le=5)
-    adapter_concurrency_limit: int = Field(default=3, ge=1, le=10)
+    adapter_concurrency_limit: int = Field(default=5, ge=1, le=10)
 
     # Adapter mode: "mock" for local fixture dev, "live" once endpoints are wired
     adapter_mode: Literal["mock", "live"] = "mock"
 
     # Platforms active in Phase 1
     enabled_platforms: list[str] = Field(
-        default_factory=lambda: ["blinkit", "zepto", "instamart"]
+        default_factory=lambda: ["blinkit", "zepto", "instamart", "bigbasket", "flipkart_minutes"]
     )
 
     # Optional static UI serving (used in Docker / single-container deployments)
