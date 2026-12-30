@@ -8,6 +8,8 @@ class Platform(StrEnum):
     BLINKIT = "blinkit"
     ZEPTO = "zepto"
     INSTAMART = "instamart"
+    BIGBASKET = "bigbasket"
+    FLIPKART_MINUTES = "flipkart_minutes"
 
 
 class QuantityUnit(StrEnum):
