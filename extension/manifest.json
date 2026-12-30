@@ -1,8 +1,8 @@
 {
     "manifest_version":  3,
     "name":  "QuickCheck Live Bridge",
-    "version":  "0.1.5",
-    "description":  "Zero-proxy live grocery price bridge for Blinkit, Zepto, and Swiggy Instamart.",
+    "version":  "0.2.0",
+    "description":  "Zero-proxy live grocery price bridge for Blinkit, Zepto, Instamart, BigBasket, and Flipkart Minutes.",
     "permissions":  [
                         "storage",
                         "declarativeNetRequestWithHostAccess"
@@ -14,7 +14,10 @@
                              "https://www.swiggy.com/*",
                              "http://127.0.0.1:8000/*",
                              "http://localhost:8000/*",
-                             "https://quick-check-one.vercel.app/*"
+                             "https://quick-check-one.vercel.app/*",
+                             "https://www.bigbasket.com/*",
+                             "https://www.flipkart.com/*",
+                             "https://1.rome.api.flipkart.com/*"
                          ],
     "externally_connectable":  {
                                    "matches":  [
