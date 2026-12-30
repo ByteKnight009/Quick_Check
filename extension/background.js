@@ -4,7 +4,7 @@ const ZEPTO_STORE_TTL_MS = 30 * 60 * 1000;
 const WAF_REFRESH_COOLDOWN_MS = 30 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
 const INGEST_TIMEOUT_MS = 10000;
-const PLATFORM_TASK_TIMEOUT_MS = 12000;
+const PLATFORM_TASK_TIMEOUT_MS = 18000;
 
 function withHardTimeout(promise, timeoutMs, label) {
   let timer;
@@ -326,122 +326,145 @@ function fetchInstamart(query) {
   return withWafRetry("instamart", "https://www.swiggy.com/instamart", () => fetchInstamartOnce(query));
 }
 
-const FK_WEB_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FKUA/website/42/website/Desktop";
+function waitForTabComplete(tabId, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    }, timeoutMs);
 
-async function fetchBigBasketOnce(query) {
+    function onUpdated(id, info) {
+      if (id === tabId && info.status === "complete") {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve();
+      }
+    }
+    chrome.tabs.onUpdated.addListener(onUpdated);
+
+    chrome.tabs.get(tabId).then((t) => {
+      if (t?.status === "complete") {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve();
+      }
+    }).catch(() => {});
+  });
+}
+
+async function runBbFetchInTab(tabId, query, retryOn403 = false) {
+  const injected = await withHardTimeout(
+    chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [query, retryOn403],
+      func: async (q, shouldRetry) => {
+        if (!location.hostname.endsWith("bigbasket.com")) {
+          return { ok: false, error: `Unexpected BigBasket tab host: ${location.hostname}` };
+        }
+        const url = `/listing-svc/v2/products?type=ps&slug=${encodeURIComponent(q)}&page=1&bucket_id=99`;
+        const runOnce = async () => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5000);
+          try {
+            const resp = await fetch(url, {
+              method: "GET",
+              credentials: "same-origin",
+              signal: controller.signal,
+            });
+            const text = await resp.text();
+            return { status: resp.status, text };
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        try {
+          let out = await runOnce();
+          if (shouldRetry && (out.status === 403 || out.status === 202)) {
+            await new Promise((r) => setTimeout(r, 800));
+            out = await runOnce();
+          }
+          if (out.status < 200 || out.status >= 300) {
+            return { ok: false, error: `BigBasket HTTP ${out.status}` };
+          }
+          const raw = (out.text || "").trim();
+          if (!raw.startsWith("{")) {
+            return { ok: false, error: "BigBasket returned non-JSON response" };
+          }
+          const payload = JSON.parse(raw);
+          if (!Array.isArray(payload?.tabs) && !Array.isArray(payload?.products)) {
+            return { ok: false, error: "BigBasket returned unexpected JSON shape" };
+          }
+          return { ok: true, payload };
+        } catch (err) {
+          const msg =
+            err?.name === "AbortError"
+              ? "BigBasket tab fetch timed out after 5s"
+              : err?.message || String(err);
+          return { ok: false, error: msg };
+        }
+      },
+    }),
+    retryOn403 ? 11500 : 6000,
+    "BigBasket tab script"
+  );
+
+  const res = injected?.[0]?.result;
+  if (res?.ok && res?.payload) {
+    return res.payload;
+  }
+  const apiErr = new Error(res?.error || "BigBasket tab fetch returned empty result");
+  apiErr.fromBbTab = true;
+  throw apiErr;
+}
+
+async function fetchBigBasket(query) {
   const t0 = performance.now();
-  const apiUrl = `https://www.bigbasket.com/listing-svc/v2/products?type=ps&slug=${encodeURIComponent(query)}&page=1&bucket_id=0`;
 
   try {
-    const resp = await fetchWithTimeout(
-      apiUrl,
-      {
-        method: "GET",
-        credentials: "include",
-        headers: {
-          "Accept": "application/json, text/plain, */*",
-          "X-Channel": "BB-WEB",
-        },
-      },
-      FETCH_TIMEOUT_MS,
-      "BigBasket API"
-    );
-    if (resp.ok) {
-      const raw = await withHardTimeout(resp.text(), FETCH_TIMEOUT_MS, "BigBasket API body");
-      if (raw.trim().startsWith("{")) {
-        const data = JSON.parse(raw);
-        if (Array.isArray(data?.tabs) || Array.isArray(data?.products)) {
-          return {
-            platform: "bigbasket",
-            payload: data,
-            latency_ms: Math.round(performance.now() - t0),
-          };
+    const openTabs = await chrome.tabs.query({ url: "https://www.bigbasket.com/*" });
+    for (const tab of openTabs) {
+      if (typeof tab?.id !== "number") continue;
+      try {
+        const payload = await runBbFetchInTab(tab.id, query, false);
+        return {
+          platform: "bigbasket",
+          payload,
+          latency_ms: Math.round(performance.now() - t0),
+        };
+      } catch (err) {
+        if (err?.fromBbTab) {
+          throw err;
         }
       }
     }
-  } catch {
-    // Fall through to SSR HTML __NEXT_DATA__
+  } catch (err) {
+    if (err?.fromBbTab) {
+      throw err;
+    }
   }
 
-  const htmlUrl = `https://www.bigbasket.com/ps/?q=${encodeURIComponent(query)}`;
-  const htmlResp = await fetchWithTimeout(
-    htmlUrl,
-    {
-      method: "GET",
-      credentials: "include",
-      headers: { "Accept": "text/html,application/xhtml+xml" },
-    },
-    FETCH_TIMEOUT_MS,
-    "BigBasket page"
-  );
-  if (htmlResp.status === 403 || htmlResp.status === 202) {
-    throw new WafChallengeError(`BigBasket HTTP ${htmlResp.status} - open bigbasket.com briefly`);
+  let tempTabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url: "https://www.bigbasket.com/", active: false });
+    tempTabId = tab?.id ?? null;
+    if (tempTabId === null) {
+      throw new Error("Could not open temporary BigBasket tab");
+    }
+    await waitForTabComplete(tempTabId, 4500);
+    const payload = await runBbFetchInTab(tempTabId, query, true);
+    return {
+      platform: "bigbasket",
+      payload,
+      latency_ms: Math.round(performance.now() - t0),
+    };
+  } finally {
+    if (tempTabId !== null) {
+      chrome.tabs.remove(tempTabId).catch(() => {});
+    }
   }
-  if (!htmlResp.ok) {
-    throw new Error(`BigBasket HTTP ${htmlResp.status}`);
-  }
-  const html = await withHardTimeout(htmlResp.text(), FETCH_TIMEOUT_MS, "BigBasket page body");
-  const match = html.match(/<script[^>]+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
-  if (!match) {
-    throw new WafChallengeError("BigBasket missing __NEXT_DATA__ (open bigbasket.com briefly)");
-  }
-  return {
-    platform: "bigbasket",
-    payload: JSON.parse(match[1]),
-    latency_ms: Math.round(performance.now() - t0),
-  };
 }
-
-function fetchBigBasket(query) {
-  return withWafRetry("bigbasket", "https://www.bigbasket.com/", () => fetchBigBasketOnce(query));
-}
-
-async function fetchFlipkartMinutesOnce(query, pincode) {
-  const t0 = performance.now();
-  const pin = pincode ? String(pincode).trim() : "560001";
-  const resp = await fetchWithTimeout(
-    "https://1.rome.api.flipkart.com/api/4/page/fetch",
-    {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Accept": "*/*",
-        "Content-Type": "application/json",
-        "X-User-Agent": FK_WEB_UA,
-      },
-      body: JSON.stringify({
-        pageUri: `/search?q=${encodeURIComponent(query)}&marketplace=HYPERLOCAL`,
-        locationContext: { pincode: pin },
-        isReloadRequest: true,
-      }),
-    },
-    FETCH_TIMEOUT_MS,
-    "Flipkart Minutes"
-  );
-  if (resp.status === 403 || resp.status === 401 || resp.status === 406) {
-    throw new WafChallengeError(`Flipkart Minutes HTTP ${resp.status} - open flipkart.com briefly`);
-  }
-  const payload = await parseJsonOrWaf(
-    resp,
-    "Flipkart Minutes",
-    "flipkart.com/flipkart-minutes-store?marketplace=HYPERLOCAL"
-  );
-  return {
-    platform: "flipkart_minutes",
-    payload,
-    latency_ms: Math.round(performance.now() - t0),
-  };
-}
-
-function fetchFlipkartMinutes(query, pincode) {
-  return withWafRetry(
-    "flipkart_minutes",
-    "https://www.flipkart.com/flipkart-minutes-store?marketplace=HYPERLOCAL",
-    () => fetchFlipkartMinutesOnce(query, pincode)
-  );
-}
-
 async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
   const base = (apiBase || DEFAULT_API_BASE).replace(/\/+$/, "");
   const tasks = [
@@ -449,7 +472,6 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
     { platform: "zepto", fn: () => fetchZepto(query, lat, lon) },
     { platform: "instamart", fn: () => fetchInstamart(query) },
     { platform: "bigbasket", fn: () => fetchBigBasket(query) },
-    { platform: "flipkart_minutes", fn: () => fetchFlipkartMinutes(query, pincode) },
   ];
 
   const settled = await Promise.allSettled(tasks.map((t) => withHardTimeout(t.fn(), PLATFORM_TASK_TIMEOUT_MS, t.platform)));
