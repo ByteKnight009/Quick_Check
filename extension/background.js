@@ -419,8 +419,60 @@ async function runBbFetchInTab(tabId, query, retryOn403 = false) {
   throw apiErr;
 }
 
+let offscreenPromise = null;
+async function ensureOffscreenDocument() {
+  if (!chrome.offscreen) return false;
+  try {
+    const existing = await chrome.runtime.getContexts({
+      contextTypes: ["OFFSCREEN_DOCUMENT"],
+    });
+    if (existing.length > 0) return true;
+  } catch (_) {}
+  if (!offscreenPromise) {
+    offscreenPromise = chrome.offscreen
+      .createDocument({
+        url: "offscreen.html",
+        reasons: ["DOM_SCRAPING"],
+        justification: "Load a hidden BigBasket frame so same-origin Akamai checks succeed without opening a user tab.",
+      })
+      .finally(() => {
+        offscreenPromise = null;
+      });
+  }
+  await offscreenPromise;
+  return true;
+}
+
+async function fetchBigBasketViaOffscreen(query) {
+  const ready = await ensureOffscreenDocument();
+  if (!ready) throw new Error("Offscreen API unavailable");
+  const res = await withHardTimeout(
+    chrome.runtime.sendMessage({
+      target: "quickcheck-offscreen",
+      type: "BB_FETCH",
+      query,
+    }),
+    10500,
+    "Offscreen BigBasket"
+  );
+  if (res?.ok && res?.payload) {
+    return res.payload;
+  }
+  throw new Error(res?.error || "Offscreen BigBasket fetch failed");
+}
 async function fetchBigBasket(query) {
   const t0 = performance.now();
+  // Try 0-tab hidden offscreen iframe first
+  try {
+    const payload = await fetchBigBasketViaOffscreen(query);
+    return {
+      platform: "bigbasket",
+      payload,
+      latency_ms: Math.round(performance.now() - t0),
+    };
+  } catch (err) {
+    console.warn("[QuickCheck] Offscreen BigBasket failed, falling back to tab:", err?.message || err);
+  }
 
   try {
     const openTabs = await chrome.tabs.query({ url: "https://www.bigbasket.com/*" });
