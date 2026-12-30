@@ -54,6 +54,20 @@ _DEFAULT_FEE_RULES: dict[str, PlatformFeeRule] = {
         small_cart_fee=20.0,
         small_cart_threshold=99.0,
     ),
+    Platform.BIGBASKET.value: PlatformFeeRule(
+        handling_fee=5.0,
+        delivery_fee=25.0,
+        free_delivery_threshold=199.0,
+        small_cart_fee=15.0,
+        small_cart_threshold=99.0,
+    ),
+    Platform.FLIPKART_MINUTES.value: PlatformFeeRule(
+        handling_fee=5.0,
+        delivery_fee=25.0,
+        free_delivery_threshold=199.0,
+        small_cart_fee=15.0,
+        small_cart_threshold=99.0,
+    ),
 }
 
 _FALLBACK_FEE_RULE = PlatformFeeRule(
