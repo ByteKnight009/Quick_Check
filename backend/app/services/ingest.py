@@ -3,7 +3,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from app.adapters import blinkit, instamart, zepto
+from app.adapters import bigbasket, blinkit, flipkart_minutes, instamart, zepto
 from app.core.cache import CacheService, build_search_key
 from app.core.config import Settings
 from app.schemas.ingest import RawPlatformPayload
@@ -22,6 +22,8 @@ def _resolve_parser(platform: Platform) -> Callable[..., list[ProductListing]]:
         Platform.BLINKIT: (blinkit, "parse_blinkit_payload"),
         Platform.ZEPTO: (zepto, "parse_zepto_payload"),
         Platform.INSTAMART: (instamart, "parse_instamart_payload"),
+        Platform.BIGBASKET: (bigbasket, "parse_bigbasket_payload"),
+        Platform.FLIPKART_MINUTES: (flipkart_minutes, "parse_flipkart_minutes_payload"),
     }
     mod, preferred = module_map[platform]
     fn = getattr(mod, preferred, None)
