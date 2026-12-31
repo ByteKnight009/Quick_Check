@@ -114,7 +114,7 @@ async function withWafRetry(platform, bootstrapUrl, fn) {
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof WafChallengeError) {
+    if (err instanceof WafChallengeError || err?.isWafGate) {
       const refreshed = await refreshWafCookie(platform, bootstrapUrl);
       if (refreshed) {
         return await fn();
@@ -310,7 +310,10 @@ async function fetchInstamartOnce(query) {
   const payload = await parseJsonOrWaf(resp, "Instamart", "swiggy.com/instamart");
   const status = payload?.statusCode ?? payload?.data?.statusCode;
   if (status === 429 || status === 403) {
-    throw new Error(`Instamart gate (statusCode ${status}) - rate-limited or blocked`);
+    const err = new Error(`Instamart gate (statusCode ${status}) - rate-limited or blocked`);
+    err.statusCode = status;
+    err.isWafGate = true;
+    throw err;
   }
   if (!payload?.data || typeof payload.data !== "object") {
     throw new Error("Instamart returned no data object (check Swiggy location cookie)");
@@ -323,7 +326,19 @@ async function fetchInstamartOnce(query) {
 }
 
 function fetchInstamart(query) {
-  return withWafRetry("instamart", "https://www.swiggy.com/instamart", () => fetchInstamartOnce(query));
+  let didBackoff = false;
+  return withWafRetry("instamart", "https://www.swiggy.com/instamart", async () => {
+    try {
+      return await fetchInstamartOnce(query);
+    } catch (err) {
+      if (!didBackoff && err?.statusCode === 429) {
+        didBackoff = true;
+        await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 400)));
+        return await fetchInstamartOnce(query);
+      }
+      throw err;
+    }
+  });
 }
 
 function waitForTabComplete(tabId, timeoutMs = 4500) {
