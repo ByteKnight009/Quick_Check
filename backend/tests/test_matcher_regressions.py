@@ -182,15 +182,15 @@ def test_generic_staple_query_prefers_standard_over_specialty_variant() -> None:
 
 
 def test_tata_salt_merges_iodised_and_demotes_crystal() -> None:
+    # Even when Crystal Salt is cheaper and on more apps, standard Tata Salt must rank #1
     listings = [
         _item(Platform.BLINKIT, "bs", "Tata Salt", "Tata Salt", "1 kg", 28),
-        _item(Platform.ZEPTO, "zs", "Tata Iodised Salt", "Tata Salt", "1 kg", 28),
-        _item(Platform.INSTAMART, "is", "Tata Salt Vacuum Evaporated Iodised", "Tata Salt", "1 kg", 29),
         _item(Platform.BIGBASKET, "bbs", "Vacuum Evaporated Iodized Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.BLINKIT, "bc", "Tata Crystal Salt", "Tata Salt", "1 kg", 22),
         _item(Platform.INSTAMART, "ic", "Tata Crystal Salt", "Tata Salt", "1 kg", 21),
-        _item(Platform.ZEPTO, "zc", "Tata Crystal Salt", "Tata Salt", "1 kg", 22),
+        _item(Platform.BIGBASKET, "bbc", "Tata Crystal Salt", "Tata Salt", "1 kg", 22),
     ]
     groups = group_listings(listings, query="Tata salt")
     assert len(groups) == 2
-    assert {i.product_id for i in groups[0].listings} == {"bs", "zs", "is", "bbs"}
-    assert {i.product_id for i in groups[1].listings} == {"ic", "zc"}
+    assert {i.product_id for i in groups[0].listings} == {"bs", "bbs"}
+    assert {i.product_id for i in groups[1].listings} == {"bc", "ic", "bbc"}
