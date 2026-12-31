@@ -66,6 +66,9 @@ _NOISE_WORDS = frozenset(
         "snack",
         "crisps",
         "style",
+        "flavor",
+        "bathing",
+        "soap",
     }
 )
 
@@ -76,6 +79,15 @@ _TOKEN_SYNONYMS: dict[str, str] = {
     "standardised": "standardized",
     "pasteurised": "pasteurized",
     "flavoured": "flavored",
+    "flavour": "flavor",
+    "flavours": "flavor",
+    "flavors": "flavor",
+    "moisturising": "moisturizing",
+    "sunscreen": "sun",
+    "chili": "chilli",
+    "chile": "chilli",
+    "limon": "lemon",
+    "herb": "herbs",
 }
 
 # Mutually exclusive groups: if listing A has term X and listing B has a different term Y
@@ -90,6 +102,9 @@ _EXCLUSIVE_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"regular", "zero", "diet", "light", "lite"}),
     frozenset({"crunchy", "creamy", "smooth"}),
     frozenset({"plain", "garlic", "masala", "spicy", "peri", "mint", "pudina", "cheese", "tomato"}),
+    frozenset({"oily", "gentle", "dry", "acne"}),
+    frozenset({"spf 15", "spf 30", "spf 40", "spf 50", "spf 60", "spf 70"}),
+    frozenset({"cleanser", "lotion", "cream", "moisturizer", "serum", "toner", "sun", "shampoo", "conditioner"}),
 )
 
 # Asymmetric variant modifiers: if present on one listing and absent on the other, do not merge.
@@ -187,6 +202,20 @@ _ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
         "bistro",
         "microwave",
         "ready to eat",
+        "oily",
+        "gentle",
+        "acne",
+        "baby",
+        "kids",
+        "syndet",
+        "radiance",
+        "brightening",
+        "exfoliating",
+        "foaming",
+        "micellar",
+        "sizzling",
+        "crispz",
+        "onion",
     }
 )
 
@@ -358,13 +387,17 @@ def group_listings(
 
     clusters: list[list[_IndexedListing]] = []
     for cand in indexed:
-        placed = False
+        best_cluster: list[_IndexedListing] | None = None
+        best_score = -1.0
         for cluster in clusters:
             if _can_merge(cluster[0], cand, similarity_threshold):
-                cluster.append(cand)
-                placed = True
-                break
-        if not placed:
+                score = fuzz.token_sort_ratio(cluster[0].match_title, cand.match_title)
+                if score > best_score:
+                    best_score = score
+                    best_cluster = cluster
+        if best_cluster is not None:
+            best_cluster.append(cand)
+        else:
             clusters.append([cand])
 
     groups: list[MatchedProductGroup] = []
