@@ -57,6 +57,28 @@ function parseItemLines(raw) {
     .filter(Boolean);
 }
 
+function getOptionImpliedSize(opt) {
+  return opt && opt.price_per_base_unit > 0
+    ? opt.selling_price / opt.price_per_base_unit
+    : null;
+}
+
+function isOptionDiffSize(bestOpt, opt) {
+  if (!bestOpt || !opt) return false;
+  const bestSize = getOptionImpliedSize(bestOpt);
+  if (bestSize == null) return false;
+  if (
+    bestOpt.price_unit_label &&
+    opt.price_unit_label &&
+    bestOpt.price_unit_label !== opt.price_unit_label
+  ) {
+    return true;
+  }
+  const optSize = getOptionImpliedSize(opt);
+  if (optSize == null) return false;
+  return Math.abs(optSize - bestSize) / bestSize > 0.15;
+}
+
 function FeeLines({ fees }) {
   if (!fees) return null;
   return (
@@ -153,6 +175,9 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
         }
 
         for (let i = 0; i < toFetch.length; i += 1) {
+          if (i > 0) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
           const item = toFetch[i];
           setBridgeProgress(`Fetching ${i + 1}/${toFetch.length} via Browser Bridge: ${item}...`);
           try {
@@ -166,7 +191,12 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
               },
               controller.signal,
             );
-            setLocalCompare("bridge", activeLocation, item, fetched);
+            const hasEmptyOrFailedPlatform = (fetched.platform_statuses || []).some(
+              (st) => Boolean(st.error) || (Array.isArray(st.items) && st.items.length === 0),
+            );
+            if (!hasEmptyOrFailedPlatform) {
+              setLocalCompare("bridge", activeLocation, item, fetched);
+            }
             prefetchedComparisons[item.toLowerCase()] = fetched;
           } catch (err) {
             if (err.name === "AbortError" || err.message?.includes("reloaded")) {
@@ -517,6 +547,13 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
               const meta = getPlatformMeta(plat);
               const isBestSingle = basket.best_single_platform === plat;
               const isWinner = isBestSingle && basket.recommended_strategy === "single";
+              const diffSizeItems = basket.items
+                .filter(
+                  (row) =>
+                    row.found &&
+                    isOptionDiffSize(row.best_option, row.platform_options?.[plat]),
+                )
+                .map((row) => row.query);
 
               return (
                 <div
@@ -567,6 +604,15 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                       `Unavailable: ${stats.missing_items.join(", ")}`
                     )}
                   </p>
+
+                  {diffSizeItems.length > 0 && (
+                    <p
+                      title="This cart uses a different pack size than the reference Best Pick, so unit-value ranking scales for pack size."
+                      className="mt-1 text-[11px] text-amber-300/90"
+                    >
+                      Diff. pack size: {diffSizeItems.join(", ")}
+                    </p>
+                  )}
 
                   {basket.include_fees && stats.subtotal > 0 && (
                     <FeeLines fees={stats.fees} />
