@@ -103,7 +103,9 @@ _EXCLUSIVE_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"regular", "zero", "diet", "light", "lite"}),
     frozenset({"crunchy", "creamy", "smooth"}),
     frozenset({"plain", "garlic", "masala", "spicy", "peri", "mint", "pudina", "cheese", "tomato"}),
-    frozenset({"oily", "gentle", "dry", "acne"}),
+    frozenset({"oily", "gentle", "dry"}),
+    frozenset({"skin", "hair"}),
+    frozenset({"foaming", "hydrating", "smoothing", "exfoliating"}),
     frozenset({"spf 15", "spf 30", "spf 40", "spf 50", "spf 60", "spf 70"}),
     frozenset({"cleanser", "lotion", "cream", "moisturizer", "serum", "toner", "sun", "shampoo", "conditioner"}),
 )
@@ -214,6 +216,14 @@ _ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
         "exfoliating",
         "foaming",
         "micellar",
+        "hydrating",
+        "smoothing",
+        "salicylic",
+        "vitamin c",
+        "retinol",
+        "charcoal",
+        "neem",
+        "hair",
         "sizzling",
         "crispz",
         "onion",
@@ -241,6 +251,52 @@ def _extract_phrases(norm_text: str, phrases: frozenset[str]) -> frozenset[str]:
         if f" {phrase} " in padded:
             found.add(phrase)
     return frozenset(found)
+
+
+_SUBTITLE_SPLIT_RE = re.compile(r"\s+(?:-|\||\(|with|for)\s+", flags=re.IGNORECASE)
+
+
+def _finalize_tokens(norm_title: str, brand: str | None) -> str:
+    # Strip redundant "face wash" when "cleanser" is already present (e.g. Zepto cleanser titles)
+    if " cleanser " in f" {norm_title} ":
+        norm_title = re.sub(r"\s+", " ", f" {norm_title} ".replace(" face wash ", " ")).strip()
+
+    if brand:
+        norm_brand = _normalize_text(brand)
+        compact_brand = norm_brand.replace(" ", "")
+        compact_title = norm_title.replace(" ", "")
+        if (
+            norm_brand
+            and f" {norm_brand} " not in f" {norm_title} "
+            and (not compact_brand or compact_brand not in compact_title)
+        ):
+            brand_tokens = set(norm_brand.split())
+            title_tokens = set(norm_title.split())
+            if not (brand_tokens <= title_tokens) and not (
+                norm_brand == "coke zero" and {"coca", "cola", "zero"} <= title_tokens
+            ):
+                norm_title = f"{norm_brand} {norm_title}".strip()
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_tok in norm_title.split():
+        tok = _TOKEN_SYNONYMS.get(raw_tok, raw_tok)
+        if tok in _NOISE_WORDS or tok in seen:
+            continue
+        seen.add(tok)
+        deduped.append(tok)
+
+    return " ".join(deduped) if deduped else norm_title
+
+
+def _build_core_title(listing: ProductListing, fallback: str) -> str:
+    base = strip_quantity_from_title(listing.title)
+    parts = _SUBTITLE_SPLIT_RE.split(base, maxsplit=1)
+    if len(parts) < 2:
+        return fallback
+    head = _strip_boilerplate(_normalize_text(parts[0]))
+    core = _finalize_tokens(head, listing.brand)
+    return core if len(core.split()) >= 3 else fallback
 
 
 def _build_match_title(listing: ProductListing) -> str:
@@ -297,6 +353,7 @@ def _has_variant_conflict(a_text: str, b_text: str) -> bool:
 class _IndexedListing:
     listing: ProductListing
     match_title: str
+    core_title: str
     norm_brand: str
     display_title: str
 
@@ -339,7 +396,10 @@ def _can_merge(a: _IndexedListing, b: _IndexedListing, threshold: float) -> bool
     if _has_variant_conflict(a.match_title, b.match_title):
         return False
 
-    sort_score = fuzz.token_sort_ratio(a.match_title, b.match_title)
+    sort_score = max(
+        fuzz.token_sort_ratio(a.match_title, b.match_title),
+        fuzz.token_sort_ratio(a.core_title, b.core_title),
+    )
     if sort_score >= threshold:
         return True
 
@@ -379,10 +439,12 @@ def group_listings(
     indexed: list[_IndexedListing] = []
     for raw in listings:
         item = normalize_listing(raw)
+        mt_str = _build_match_title(item)
         indexed.append(
             _IndexedListing(
                 listing=item,
-                match_title=_build_match_title(item),
+                match_title=mt_str,
+                core_title=_build_core_title(item, mt_str),
                 norm_brand=_normalize_text(item.brand) if item.brand else "",
                 display_title=strip_quantity_from_title(item.title),
             )
@@ -404,7 +466,10 @@ def group_listings(
         best_score = -1.0
         for cluster in clusters:
             if _can_merge(cluster[0], cand, similarity_threshold):
-                score = fuzz.token_sort_ratio(cluster[0].match_title, cand.match_title)
+                score = max(
+                    fuzz.token_sort_ratio(cluster[0].match_title, cand.match_title),
+                    fuzz.token_sort_ratio(cluster[0].core_title, cand.core_title),
+                )
                 if score > best_score:
                     best_score = score
                     best_cluster = cluster
@@ -444,22 +509,54 @@ def group_listings(
             )
         )
 
-    def _group_rank(g: MatchedProductGroup) -> tuple[bool, float, int, float]:
+    query_tokens = [
+        _TOKEN_SYNONYMS.get(t, t)
+        for t in norm_query.split()
+        if t not in _NOISE_WORDS
+    ]
+    norm_query_syn = " ".join(query_tokens)
+
+    def _has_query_conflict(group_text: str) -> bool:
+        if not norm_query_syn:
+            return False
+        for grp in _EXCLUSIVE_GROUPS:
+            q_hits = _extract_phrases(norm_query_syn, grp)
+            if not q_hits:
+                continue
+            g_hits = _extract_phrases(group_text, grp)
+            if g_hits and not (q_hits <= g_hits):
+                return True
+        return False
+
+    def _group_rank(g: MatchedProductGroup) -> tuple[bool, bool, int, float, int, float]:
         has_stock = any(i.in_stock for i in g.listings)
         platform_count = len({i.platform for i in g.listings})
-        relevance = (
-            fuzz.token_set_ratio(norm_query, _normalize_text(g.canonical_title))
-            if norm_query
-            else 100.0
+        raw_group_text = " ".join(
+            [g.brand or "", g.canonical_title, *(i.title for i in g.listings)]
         )
-        # Prioritize in-stock, strong query matches, cross-platform coverage, then lowest unit price
+        group_tokens = [
+            _TOKEN_SYNONYMS.get(t, t) for t in _normalize_text(raw_group_text).split()
+        ]
+        group_text_syn = " ".join(group_tokens)
+        group_token_set = set(group_tokens)
+
+        query_conflict = _has_query_conflict(group_text_syn)
+        if query_tokens:
+            matched_q = sum(1 for qt in query_tokens if qt in group_token_set)
+            cov = matched_q / len(query_tokens)
+            cov_tier = 0 if cov >= 0.99 else (1 if cov >= 0.6 else 2)
+            relevance = fuzz.token_set_ratio(norm_query_syn, group_text_syn)
+        else:
+            cov_tier = 0
+            relevance = 100.0
+
         rel_bucket = -(round(relevance / 15.0))
         price_sort = (
             g.best_unit_price
             if g.best_unit_price is not None
             else (g.best_price if g.best_price is not None else float("inf"))
         )
-        return (not has_stock, rel_bucket, -platform_count, price_sort)
+        return (not has_stock, query_conflict, cov_tier, rel_bucket, -platform_count, price_sort)
 
     groups.sort(key=_group_rank)
     return groups
