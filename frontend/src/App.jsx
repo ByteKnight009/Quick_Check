@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Database,
+  Download,
   Layers,
   LocateFixed,
   MapPin,
@@ -10,10 +11,17 @@ import {
   Search,
   ShoppingBasket,
   SlidersHorizontal,
+  X,
   Zap,
 } from "lucide-react";
 import { compareProducts, fetchHealth } from "./api";
-import { compareViaBridge, detectBridge, subscribeBridgeReady } from "./bridge";
+import {
+  MIN_BRIDGE_VERSION,
+  compareViaBridge,
+  detectBridge,
+  isBridgeOutdated,
+  subscribeBridgeReady,
+} from "./bridge";
 import { getLocalCompare, setLocalCompare } from "./localCache";
 import BasketComparator from "./components/BasketComparator";
 import BridgeSetupBanner from "./components/BridgeSetupBanner";
@@ -84,7 +92,26 @@ export default function App() {
     };
   }, []);
 
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState(() => {
+    try {
+      return localStorage.getItem("quickcheck_bridge_update_dismissed");
+    } catch {
+      return null;
+    }
+  });
+
   const bridgeActive = Boolean(bridgeVersion && useBridge);
+  const bridgeOutdated = Boolean(bridgeVersion && isBridgeOutdated(bridgeVersion));
+  const showUpdateBanner = bridgeOutdated && dismissedUpdateVer !== MIN_BRIDGE_VERSION;
+
+  function dismissUpdateBanner() {
+    setDismissedUpdateVer(MIN_BRIDGE_VERSION);
+    try {
+      localStorage.setItem("quickcheck_bridge_update_dismissed", MIN_BRIDGE_VERSION);
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   async function runSearch(searchTerm, { useCache = true } = {}) {
     const cleaned = searchTerm.trim();
@@ -238,6 +265,11 @@ export default function App() {
               >
                 <Zap className="h-3.5 w-3.5" />
                 Bridge v{bridgeVersion}: {useBridge ? "ON" : "OFF"}
+                {bridgeOutdated && (
+                  <span className="ml-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                    Update
+                  </span>
+                )}
               </button>
             ) : (
               <span
@@ -308,6 +340,46 @@ export default function App() {
           bridgeActive={bridgeActive}
           bridgeInstalled={Boolean(bridgeVersion)}
         />
+
+        {showUpdateBanner && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-amber-200">
+                Bridge update available: v{MIN_BRIDGE_VERSION} (installed: v{bridgeVersion})
+              </div>
+              <p className="text-amber-100/80">
+                Download the latest ZIP, extract over your existing extension folder, then click{" "}
+                <strong className="text-amber-200">Reload</strong> on{" "}
+                <code className="rounded bg-slate-900/70 px-1 py-0.5 font-mono text-[11px]">
+                  chrome://extensions
+                </code>{" "}
+                or{" "}
+                <code className="rounded bg-slate-900/70 px-1 py-0.5 font-mono text-[11px]">
+                  brave://extensions
+                </code>{" "}
+                for 30 items/app, 0-tab BigBasket, and Zepto/Instamart retries.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <a
+                href="/quickcheck-bridge.zip"
+                download="quickcheck-bridge.zip"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 font-semibold text-slate-950 transition hover:bg-amber-300"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download v{MIN_BRIDGE_VERSION} ZIP
+              </a>
+              <button
+                type="button"
+                onClick={dismissUpdateBanner}
+                aria-label="Dismiss bridge update notice"
+                className="rounded-lg border border-amber-400/30 p-1.5 text-amber-200 transition hover:bg-amber-500/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {activeTab === "basket" ? (
           <BasketComparator activeLocation={activeLocation} bridgeActive={bridgeActive} />
