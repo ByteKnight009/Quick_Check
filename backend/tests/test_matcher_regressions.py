@@ -1,3 +1,4 @@
+from app.services.normalizer import parse_quantity
 from app.schemas.product import Platform, ProductListing
 from app.services.matcher import group_listings
 
@@ -123,3 +124,33 @@ def test_bigbasket_subtitle_merges_and_query_conflicts_demoted() -> None:
     assert "im_dry" not in top_ids
     assert "bb_hair" not in top_ids
     assert "im_gentle" not in top_ids
+
+
+def test_bigbasket_pack_of_n_uses_total_weight() -> None:
+    bb_maggi = parse_quantity("280 g (Pack of 4)")
+    assert bb_maggi.value == 280.0
+    assert bb_maggi.pack_count == 4
+
+    coke_combo = parse_quantity("1.25 ltr x 2")
+    assert coke_combo.value == 2500.0
+    assert coke_combo.pack_count == 2
+
+
+def test_staples_tata_salt_and_amul_taaza_merge_across_platforms() -> None:
+    salt_listings = [
+        _item(Platform.ZEPTO, "zs", "Tata Iodised Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.BLINKIT, "bs", "Tata Salt Vacuum Evaporated Iodised Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.BIGBASKET, "bbs", "Vacuum Evaporated Iodized Salt", "Tata Salt", "1 kg", 28),
+    ]
+    salt_groups = group_listings(salt_listings, query="Tata salt")
+    assert len(salt_groups) == 1
+    assert {i.product_id for i in salt_groups[0].listings} == {"zs", "bs", "bbs"}
+
+    milk_listings = [
+        _item(Platform.BIGBASKET, "bbm", "Taaza Milk", "Amul", "500 ml", 30),
+        _item(Platform.ZEPTO, "zm", "Amul Taaza Homogenised Toned Milk", "Amul", "500 ml", 30),
+        _item(Platform.BLINKIT, "bm", "Amul Taaza Toned Milk", "Amul", "500 ml", 30),
+    ]
+    milk_groups = group_listings(milk_listings, query="Amul milk")
+    assert len(milk_groups) == 1
+    assert {i.product_id for i in milk_groups[0].listings} == {"bbm", "zm", "bm"}
