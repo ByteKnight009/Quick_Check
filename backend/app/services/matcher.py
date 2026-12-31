@@ -79,6 +79,7 @@ _NOISE_WORDS = frozenset(
         "flavor",
         "bathing",
         "soap",
+        "iodised",
     }
 )
 
@@ -135,6 +136,17 @@ _ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
         "superlite",
         "less sodium",
         "low sodium",
+        "crystal",
+        "crystal",
+        "rock",
+        "iron",
+        "immuno",
+        "pink",
+        "black",
+        "sendha",
+        "kala",
+        "iron",
+        "immuno",
         "light",
         "plus",
         "sugar free",
