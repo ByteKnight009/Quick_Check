@@ -275,3 +275,72 @@ async def test_pack_mode_never_creates_wasteful_three_app_split() -> None:
     # Consolidates ties into 2 apps (never 3)
     assert len(no_fees.split_platform_carts) == 2
     await http.close()
+
+
+@pytest.mark.asyncio
+async def test_unit_mode_does_not_split_for_smaller_pack_fake_savings() -> None:
+    settings = Settings(
+        adapter_mode="mock",
+        redis_url=None,
+        enabled_platforms=["blinkit", "zepto", "instamart", "bigbasket"],
+    )
+    http = QuickCheckHttpClient(settings)
+    cache = CacheService(settings)
+    agg = PriceAggregator(build_adapters(http, mode="mock"), cache, settings)
+    loc = LocationContext(lat=12.9716, lon=77.5946)
+
+    # Blinkit has 280g Maggi (Rs 60) vs Zepto/BB 840g (Rs 162/156); must not fake-split to Blinkit
+    prefetched = {
+        "amul milk": _compare_resp(
+            "Amul milk",
+            loc,
+            [
+                _listing(Platform.BLINKIT, "b1", "Amul Taaza Toned Milk", "500 ml", 500, QuantityUnit.ML, 30),
+                _listing(Platform.ZEPTO, "z1", "Amul Taaza Toned Milk", "500 ml", 500, QuantityUnit.ML, 30),
+                _listing(Platform.INSTAMART, "i1", "Amul Taaza Toned Milk", "500 ml", 500, QuantityUnit.ML, 42),
+                _listing(Platform.BIGBASKET, "bb1", "Amul Taaza Toned Milk", "500 ml", 500, QuantityUnit.ML, 42),
+            ],
+        ),
+        "maggi": _compare_resp(
+            "Maggi",
+            loc,
+            [
+                _listing(Platform.BLINKIT, "b2", "Maggi Masala", "280 g", 280, QuantityUnit.G, 60),
+                _listing(Platform.ZEPTO, "z2", "Maggi Masala", "840 g", 840, QuantityUnit.G, 162),
+                _listing(Platform.BIGBASKET, "bb2", "Maggi Masala", "2x420 g", 840, QuantityUnit.G, 156),
+            ],
+        ),
+        "tata salt": _compare_resp(
+            "Tata salt",
+            loc,
+            [
+                _listing(Platform.ZEPTO, "z3", "Tata Crystal Salt", "1 kg", 1000, QuantityUnit.G, 22),
+                _listing(Platform.INSTAMART, "i3", "Tata Crystal Salt", "1 kg", 1000, QuantityUnit.G, 21),
+            ],
+        ),
+        "coca cola": _compare_resp(
+            "Coca Cola",
+            loc,
+            [
+                _listing(Platform.BLINKIT, "b4", "Coca-Cola", "2.25 ltr", 2250, QuantityUnit.ML, 87),
+                _listing(Platform.ZEPTO, "z4", "Coca-Cola", "2.2 ltr", 2200, QuantityUnit.ML, 85),
+                _listing(Platform.INSTAMART, "i4", "Coca-Cola", "1.25 ltr x 2", 2500, QuantityUnit.ML, 132),
+                _listing(Platform.BIGBASKET, "bb4", "Coca-Cola", "2.25 L", 2250, QuantityUnit.ML, 74.5),
+            ],
+        ),
+    }
+
+    res = await compare_basket(
+        ["Amul milk", "Maggi", "Tata salt", "Coca Cola"],
+        loc,
+        agg,
+        settings,
+        mode="unit",
+        include_fees=True,
+        prefetched_comparisons=prefetched,
+    )
+    assert res.recommended_strategy == "single"
+    assert res.best_single_platform == "zepto"
+    assert list(res.split_platform_carts.keys()) == ["zepto"]
+    assert res.split_order_grand_total == 312.0
+    await http.close()
