@@ -620,10 +620,28 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                         const tiedCount = platformKeys.filter((p) =>
                           isOptionBest(row.platform_options?.[p]),
                         ).length;
+                        const impliedSize = (opt) =>
+                          opt && opt.price_per_base_unit > 0
+                            ? opt.selling_price / opt.price_per_base_unit
+                            : null;
+                        const bestSize = impliedSize(row.best_option);
+                        const isDiffSize = (opt) => {
+                          if (!row.best_option || !opt || bestSize == null) return false;
+                          if (
+                            row.best_option.price_unit_label &&
+                            opt.price_unit_label &&
+                            row.best_option.price_unit_label !== opt.price_unit_label
+                          ) {
+                            return true;
+                          }
+                          const optSize = impliedSize(opt);
+                          if (optSize == null) return false;
+                          return Math.abs(optSize - bestSize) / bestSize > 0.15;
+                        };
 
                         return (
                           <>
-                            <td className="px-4 py-3 align-top">
+                            <td className="min-w-[205px] px-4 py-3 align-top">
                               {row.found && row.best_option ? (
                                 <div className="space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -638,7 +656,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                                       {formatInr(row.best_option.selling_price)}
                                     </span>
                                     {row.best_option.variant_text && (
-                                      <span className="text-xs text-slate-400">
+                                      <span className="whitespace-nowrap text-xs text-slate-400">
                                         ({row.best_option.variant_text})
                                       </span>
                                     )}
@@ -662,6 +680,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                             {platformKeys.map((plat) => {
                               const opt = row.platform_options?.[plat];
                               const isBest = isOptionBest(opt);
+                              const diffSize = isDiffSize(opt);
 
                         return (
                           <td key={plat} className="px-4 py-3 text-right align-top">
@@ -679,6 +698,14 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                                     {[opt.variant_text, formatUnitPrice(opt)]
                                       .filter(Boolean)
                                       .join(" \u00B7 ")}
+                                    {diffSize && (
+                                      <span
+                                        title="Different pack size from Best Pick"
+                                        className="ml-1 inline-block rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-300"
+                                      >
+                                        diff. size
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                                 {opt.deep_link && (
