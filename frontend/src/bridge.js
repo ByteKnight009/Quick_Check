@@ -13,6 +13,26 @@ function nextRequestId() {
   return `qc-${Date.now()}-${seq}`;
 }
 
+export const MIN_BRIDGE_VERSION = "0.2.2";
+
+export function isBridgeOutdated(version, minVersion = MIN_BRIDGE_VERSION) {
+  if (!version) return false;
+  const parse = (v) =>
+    String(v)
+      .split(".")
+      .map((part) => Number.parseInt(part, 10) || 0);
+  const cur = parse(version);
+  const min = parse(minVersion);
+  const len = Math.max(cur.length, min.length);
+  for (let i = 0; i < len; i += 1) {
+    const a = cur[i] ?? 0;
+    const b = min[i] ?? 0;
+    if (a < b) return true;
+    if (a > b) return false;
+  }
+  return false;
+}
+
 export function getInjectedBridgeVersion() {
   return document.documentElement.dataset.quickcheckBridge || null;
 }
