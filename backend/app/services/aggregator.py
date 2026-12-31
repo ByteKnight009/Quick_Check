@@ -99,7 +99,7 @@ class PriceAggregator:
         location: LocationContext,
         *,
         platforms: Sequence[Platform] | None = None,
-        limit_per_platform: int = 15,
+        limit_per_platform: int = 30,
         use_cache: bool = True,
     ) -> CompareResponse:
         started = time.perf_counter()
