@@ -104,7 +104,7 @@ export default function App() {
         lat: activeLocation.lat,
         lon: activeLocation.lon,
         pincode: activeLocation.pincode,
-        limit: 15,
+        limit: 30,
         useCache,
       };
       const cacheScope = bridgeActive ? "bridge" : "api";
