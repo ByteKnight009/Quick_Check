@@ -28,7 +28,7 @@ export async function fetchHealth(signal) {
 }
 
 export async function compareProducts(
-  { query, lat, lon, pincode, platforms, limit = 15, useCache = true },
+  { query, lat, lon, pincode, platforms, limit = 30, useCache = true },
   signal,
 ) {
   const params = new URLSearchParams();
