@@ -94,11 +94,16 @@ _PACK_BEFORE_WV_RE = re.compile(
     rf"(?<![a-zA-Z0-9])(\d{{1,3}})\s*x\s*(\d+(?:\.\d+)?)\s*({_WV_UNIT_PAT})\b"
 )
 
-# Pattern C: "500 ml (pack of 2)" or "500 ml x 2"
-# Intentionally does NOT match "Pack of 4, 280 g" where 280 g is typically total net weight.
+# Pattern C1: Explicit per-unit multiplier after weight/volume: "500 ml x 2", "1.25 ltr x 2"
 _PACK_AFTER_WV_RE = re.compile(
     rf"(?<![a-zA-Z0-9])(\d+(?:\.\d+)?)\s*({_WV_UNIT_PAT})\b"
-    r"\s*(?:[\(\[,/\-]\s*)?(?:x\s*(\d{1,3})|(?:pack|set|combo)\s+of\s+(\d{1,3}))\b"
+    r"\s*(?:[\(\[,/\-]\s*)?x\s*(\d{1,3})\b"
+)
+
+# Pattern C2: Total net weight with inner pack count: "280 g (Pack of 4)" -> 280 g total, pack_count=4
+_TOTAL_WV_PACK_RE = re.compile(
+    rf"(?<![a-zA-Z0-9])(\d+(?:\.\d+)?)\s*({_WV_UNIT_PAT})\b"
+    r"\s*(?:[\(\[,/\-]\s*)?(?:pack|set|combo)\s+of\s+(\d{1,3})\b"
 )
 
 # Pattern D: "500 ml", "1.5 L", or range "0.9 - 1.1 kg"
@@ -178,13 +183,21 @@ def _parse_single_text(text: str) -> ParsedQuantity:
         if 1 <= count <= 100 and val > 0:
             return ParsedQuantity(value=round(val * count, 3), unit=unit, pack_count=count)
 
-    # C. Weight/volume followed by multiplier: "500 ml (pack of 2)" or "500 ml x 2"
+    # C1. Weight/volume followed by explicit multiplier: "500 ml x 2", "1.25 ltr x 2"
     m = _PACK_AFTER_WV_RE.search(s)
     if m:
         val, unit = _convert_wv(float(m.group(1)), m.group(2))
-        count = int(m.group(3) or m.group(4))
+        count = int(m.group(3))
         if 1 <= count <= 100 and val > 0:
             return ParsedQuantity(value=round(val * count, 3), unit=unit, pack_count=count)
+
+    # C2. Total weight/volume followed by "(Pack of N)": "280 g (Pack of 4)" -> 280 g total
+    m = _TOTAL_WV_PACK_RE.search(s)
+    if m:
+        val, unit = _convert_wv(float(m.group(1)), m.group(2))
+        count = int(m.group(3))
+        if 1 <= count <= 100 and val > 0:
+            return ParsedQuantity(value=val, unit=unit, pack_count=count)
 
     # D. Single weight/volume or range: "1 L", "0.9 - 1.1 kg"
     m = _SINGLE_WV_RE.search(s)
