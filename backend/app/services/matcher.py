@@ -88,6 +88,7 @@ _TOKEN_SYNONYMS: dict[str, str] = {
     "chile": "chilli",
     "limon": "lemon",
     "herb": "herbs",
+    "facial": "face",
 }
 
 # Mutually exclusive groups: if listing A has term X and listing B has a different term Y
@@ -247,9 +248,19 @@ def _build_match_title(listing: ProductListing) -> str:
     norm_title = _strip_boilerplate(_normalize_text(base))
 
     # Prepend brand if the listing's title omits it (common across quick-commerce APIs)
+    # Strip redundant "face wash" when "cleanser" is already present (e.g. Zepto cleanser titles)
+    if " cleanser " in f" {norm_title} ":
+        norm_title = re.sub(r"\s+", " ", f" {norm_title} ".replace(" face wash ", " ")).strip()
+
     if listing.brand:
         norm_brand = _normalize_text(listing.brand)
-        if norm_brand and f" {norm_brand} " not in f" {norm_title} ":
+        compact_brand = norm_brand.replace(" ", "")
+        compact_title = norm_title.replace(" ", "")
+        if (
+            norm_brand
+            and f" {norm_brand} " not in f" {norm_title} "
+            and (not compact_brand or compact_brand not in compact_title)
+        ):
             # Avoid prepending sub-brand aliases like "coke zero" when "coca cola zero" is already present
             brand_tokens = set(norm_brand.split())
             title_tokens = set(norm_title.split())
@@ -292,6 +303,8 @@ class _IndexedListing:
 
 def _brands_compatible(a: _IndexedListing, b: _IndexedListing) -> bool:
     if not a.norm_brand or not b.norm_brand:
+        return True
+    if a.norm_brand.replace(" ", "") == b.norm_brand.replace(" ", ""):
         return True
     if fuzz.token_sort_ratio(a.norm_brand, b.norm_brand) >= 82.0:
         return True
