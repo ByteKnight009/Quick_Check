@@ -278,8 +278,30 @@ async function fetchZeptoOnce(query, lat, lon) {
   };
 }
 
+function hasZeptoProducts(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (Number(payload.pageProductCount || 0) > 0) return true;
+  const layout = payload.layout;
+  if (!Array.isArray(layout) || layout.length === 0) return false;
+  return JSON.stringify(layout).includes('"productResponse"');
+}
+
 function fetchZepto(query, lat, lon) {
-  return withWafRetry("zepto", "https://www.zepto.com/", () => fetchZeptoOnce(query, lat, lon));
+  return withWafRetry("zepto", "https://www.zepto.com/", async () => {
+    const first = await fetchZeptoOnce(query, lat, lon);
+    if (!first.payload?.algoliaTimeOut && hasZeptoProducts(first.payload)) {
+      return first;
+    }
+    // Fast empty/timed-out Zepto response: wait briefly, refresh store cache, and retry once
+    await new Promise((r) => setTimeout(r, 450));
+    try {
+      const second = await fetchZeptoOnce(query, lat, lon);
+      if (hasZeptoProducts(second.payload)) return second;
+      return first;
+    } catch {
+      return first;
+    }
+  });
 }
 
 async function fetchInstamartOnce(query) {
@@ -532,7 +554,8 @@ async function fetchBigBasket(query) {
     }
   }
 }
-async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
+async function runBridgeCompare({ query, lat, lon, pincode, limit = 30, apiBase }) {
+  const limitPerPlatform = Math.max(1, Math.min(Number(limit) || 30, 50));
   const base = (apiBase || DEFAULT_API_BASE).replace(/\/+$/, "");
   const tasks = [
     { platform: "blinkit", fn: () => fetchBlinkit(query, lat, lon) },
@@ -572,7 +595,7 @@ async function runBridgeCompare({ query, lat, lon, pincode, apiBase }) {
         lat,
         lon,
         pincode: pincode || null,
-        limit_per_platform: 15,
+        limit_per_platform: limitPerPlatform,
         payloads,
       }),
     },
