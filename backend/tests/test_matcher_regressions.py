@@ -91,3 +91,35 @@ def test_oily_skin_cleanser_cross_platform_variants_merge() -> None:
     assert {"ic", "zc"} in id_sets
     assert {"bd", "zd"} in id_sets
     assert {"bh", "zh"} in id_sets
+def test_bigbasket_subtitle_merges_and_query_conflicts_demoted() -> None:
+    listings = [
+        _item(
+            Platform.BIGBASKET,
+            "bb_oily",
+            "Oily Skin Cleanser - Combination To Oily, Sensitive Skin",
+            "Cetaphil",
+            "118 ml",
+            529,
+        ),
+        _item(Platform.BLINKIT, "bl_oily", "Cetaphil Oily Skin Cleanser", "Cetaphil", "118 ml", 529),
+        _item(Platform.ZEPTO, "zp_oily", "Cetaphil Oily Skin Cleanser Face wash", "Cetaphil", "236 ml", 954),
+        _item(
+            Platform.INSTAMART,
+            "im_dry",
+            "CeraVe Hydrating Cleanser For Normal to Dry Skin with 3 Essential Ceramides & Hyaluronic Acid",
+            "Cera Ve",
+            "236 ml",
+            743,
+        ),
+        _item(Platform.BIGBASKET, "bb_hair", "Amla & Bhringraj Hair Cleanser", "Khadi Natural", "210 ml", 171.81),
+        _item(Platform.INSTAMART, "im_gentle", "Cetaphil Gentle Skin Cleanser Face Wash", "Cetaphil", "118 ml", 395),
+    ]
+    groups = group_listings(listings, query="oily skin cleanser")
+    # All 3 Cetaphil Oily listings merge into the #1 ranked group
+    assert {i.product_id for i in groups[0].listings} == {"bb_oily", "bl_oily", "zp_oily"}
+    # Dry, Gentle, and Hair cleansers stay separate and rank below the oily cleanser
+    assert len(groups) == 4
+    top_ids = {i.product_id for i in groups[0].listings}
+    assert "im_dry" not in top_ids
+    assert "bb_hair" not in top_ids
+    assert "im_gentle" not in top_ids
