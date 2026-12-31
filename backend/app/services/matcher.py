@@ -21,6 +21,13 @@ _BOILERPLATE_PHRASES: tuple[str, ...] = (
     "crispy snacks",
     "namkeen snacks",
     "crunchy snack",
+    "vacuum evaporated",
+    "ultra heat treated",
+    "homogenised",
+    "homogenized",
+    "pasteurised",
+    "pasteurized",
+    "uht",
 )
 
 # Packaging/noise tokens only — avoids stripping differentiating words like "fresh"
@@ -89,6 +96,7 @@ _TOKEN_SYNONYMS: dict[str, str] = {
     "limon": "lemon",
     "herb": "herbs",
     "facial": "face",
+    "iodized": "iodised",
 }
 
 # Mutually exclusive groups: if listing A has term X and listing B has a different term Y
