@@ -1,69 +1,69 @@
 {
-    "manifest_version":  3,
-    "name":  "QuickCheck Live Bridge",
-    "version":  "0.2.1",
-    "description":  "Zero-proxy live grocery price bridge for Blinkit, Zepto, Instamart, and BigBasket.",
-    "permissions":  [
-                        "storage",
-                        "declarativeNetRequestWithHostAccess",
-                        "scripting",
-                        "offscreen"
-                    ],
-    "host_permissions":  [
-                             "https://blinkit.com/*",
-                             "https://www.zepto.com/*",
-                             "https://bff-gateway.zepto.com/*",
-                             "https://www.swiggy.com/*",
-                             "http://127.0.0.1:8000/*",
-                             "http://localhost:8000/*",
-                             "https://quick-check-one.vercel.app/*",
-                             "https://www.bigbasket.com/*"
-                         ],
-    "externally_connectable":  {
-                                   "matches":  [
-                                                   "http://localhost:5173/*",
-                                                   "http://127.0.0.1:5173/*",
-                                                   "https://quick-check-one.vercel.app/*"
-                                               ]
-                               },
-    "content_scripts":  [
-                            {
-                                "matches":  [
-                                                "http://localhost:5173/*",
-                                                "http://127.0.0.1:5173/*",
-                                                "https://quick-check-one.vercel.app/*"
-                                            ],
-                                "js":  [
-                                           "bridge_content.js"
-                                       ],
-                                "run_at":  "document_idle"
-                            },
-                            {
-                                "matches":  [
-                                                "https://www.bigbasket.com/*"
-                                            ],
-                                "js":  [
-                                           "bb-frame-bridge.js"
-                                       ],
-                                "all_frames":  true,
-                                "world":  "MAIN",
-                                "run_at":  "document_start"
-                            }
-                        ],
-    "declarative_net_request":  {
-                                    "rule_resources":  [
-                                                           {
-                                                               "id":  "quickcheck_headers",
-                                                               "enabled":  true,
-                                                               "path":  "rules.json"
-                                                           }
-                                                       ]
-                                },
-    "background":  {
-                       "service_worker":  "background.js"
-                   },
-    "action":  {
-                   "default_title":  "QuickCheck Bridge",
-                   "default_popup":  "popup.html"
-               }
+  "manifest_version": 3,
+  "name": "QuickCheck Live Bridge",
+  "version": "0.2.2",
+  "description": "Zero-proxy live grocery price bridge for Blinkit, Zepto, Instamart, and BigBasket.",
+  "permissions": [
+    "storage",
+    "declarativeNetRequestWithHostAccess",
+    "scripting",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://blinkit.com/*",
+    "https://www.zepto.com/*",
+    "https://bff-gateway.zepto.com/*",
+    "https://www.swiggy.com/*",
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*",
+    "https://quick-check-one.vercel.app/*",
+    "https://www.bigbasket.com/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://localhost:5173/*",
+      "http://127.0.0.1:5173/*",
+      "https://quick-check-one.vercel.app/*"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*",
+        "https://quick-check-one.vercel.app/*"
+      ],
+      "js": [
+        "bridge_content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.bigbasket.com/*"
+      ],
+      "js": [
+        "bb-frame-bridge.js"
+      ],
+      "all_frames": true,
+      "world": "MAIN",
+      "run_at": "document_start"
+    }
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "quickcheck_headers",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "QuickCheck Bridge",
+    "default_popup": "popup.html"
+  }
 }
