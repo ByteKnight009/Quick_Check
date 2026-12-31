@@ -162,6 +162,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                 lat: activeLocation.lat,
                 lon: activeLocation.lon,
                 pincode: activeLocation.pincode,
+                limit: 30,
               },
               controller.signal,
             );
@@ -288,6 +289,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
               <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
                 <button
                   type="button"
+                  title="Picks lowest price per 100g / 100ml (often larger value packs)"
                   onClick={() => handleModeSwitch("unit")}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
                     mode === "unit"
@@ -299,6 +301,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                 </button>
                 <button
                   type="button"
+                  title="Picks lowest pack sticker price regardless of pack size"
                   onClick={() => handleModeSwitch("pack")}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
                     mode === "pack"
@@ -309,6 +312,11 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                   Cheapest pack
                 </button>
               </div>
+              <span className="text-[11px] text-slate-500">
+                {mode === "unit"
+                  ? "Lowest ?/100g or ?/100ml"
+                  : "Lowest pack sticker price"}
+              </span>
 
               <button
                 type="button"
@@ -447,7 +455,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
             </div>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className={`grid gap-4 sm:grid-cols-2 ${platformKeys.length >= 4 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
             <div
               className={`rounded-2xl border p-4 ${
                 basket.recommended_strategy === "split"
@@ -458,7 +466,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Split Order ({splitAppsCount} {splitAppsCount === 1 ? "app" : "apps"})
+                  {splitAppsCount > 1 ? `Optimal Split (${splitAppsCount} apps)` : "Optimal Cart (1 app)"}
                 </span>
                 {basket.recommended_strategy === "split" && (
                   <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
@@ -594,44 +602,66 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                         )}
                       </td>
 
-                      <td className="px-4 py-3 align-top">
-                        {row.found && row.best_option ? (
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                                  getPlatformMeta(row.best_option.platform).badgeClass
-                                }`}
-                              >
-                                {getPlatformMeta(row.best_option.platform).name}
-                              </span>
-                              <span className="font-mono font-semibold text-emerald-300">
-                                {formatInr(row.best_option.selling_price)}
-                              </span>
-                              {row.best_option.variant_text && (
-                                <span className="text-xs text-slate-400">
-                                  ({row.best_option.variant_text})
-                                </span>
-                              )}
-                            </div>
-                            {formatUnitPrice(row.best_option) && (
-                              <div className="font-mono text-[11px] text-slate-400">
-                                {formatUnitPrice(row.best_option)}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-xs text-rose-300">Not found</span>
-                        )}
-                      </td>
+                      {(() => {
+                        const isOptionBest = (opt) => {
+                          if (!row.best_option || !opt) return false;
+                          if (
+                            basket.mode === "unit" &&
+                            row.best_option.price_per_base_unit != null &&
+                            opt.price_per_base_unit != null
+                          ) {
+                            return (
+                              Math.abs(opt.price_per_base_unit - row.best_option.price_per_base_unit) < 0.01 &&
+                              Math.abs(opt.selling_price - row.best_option.selling_price) < 0.01
+                            );
+                          }
+                          return Math.abs(opt.selling_price - row.best_option.selling_price) < 0.01;
+                        };
+                        const tiedCount = platformKeys.filter((p) =>
+                          isOptionBest(row.platform_options?.[p]),
+                        ).length;
 
-                      {platformKeys.map((plat) => {
-                        const opt = row.platform_options?.[plat];
-                        const isBest =
-                          row.best_option &&
-                          opt &&
-                          row.best_option.platform === plat &&
-                          opt.selling_price === row.best_option.selling_price;
+                        return (
+                          <>
+                            <td className="px-4 py-3 align-top">
+                              {row.found && row.best_option ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                                        getPlatformMeta(row.best_option.platform).badgeClass
+                                      }`}
+                                    >
+                                      {getPlatformMeta(row.best_option.platform).name}
+                                    </span>
+                                    <span className="font-mono font-semibold text-emerald-300">
+                                      {formatInr(row.best_option.selling_price)}
+                                    </span>
+                                    {row.best_option.variant_text && (
+                                      <span className="text-xs text-slate-400">
+                                        ({row.best_option.variant_text})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
+                                    {formatUnitPrice(row.best_option) && (
+                                      <span>{formatUnitPrice(row.best_option)}</span>
+                                    )}
+                                    {tiedCount > 1 && (
+                                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-sans text-[10px] text-slate-300">
+                                        Tied on {tiedCount} apps
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-rose-300">Not found</span>
+                              )}
+                            </td>
+
+                            {platformKeys.map((plat) => {
+                              const opt = row.platform_options?.[plat];
+                              const isBest = isOptionBest(opt);
 
                         return (
                           <td key={plat} className="px-4 py-3 text-right align-top">
@@ -669,12 +699,20 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                           </td>
                         );
                       })}
+                          </>
+                        );
+                      })()}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           </div>
+          {basket.include_fees && (
+            <p className="text-[11px] text-slate-500">
+              Fee estimates use Dec 2026 standard handling &amp; delivery averages (excludes dynamic rain/surge fees and bank promos).
+            </p>
+          )}
         </div>
       )}
     </div>
