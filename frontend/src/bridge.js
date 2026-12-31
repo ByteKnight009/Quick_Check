@@ -83,7 +83,7 @@ function mergeFetchErrors(data, fetchErrors) {
 }
 
 export function compareViaBridge(
-  { query, lat, lon, pincode, apiBase = DEFAULT_API_BASE },
+  { query, lat, lon, pincode, limit = 30, apiBase = DEFAULT_API_BASE },
   signal,
   { timeoutMs = 30000 } = {},
 ) {
@@ -159,6 +159,7 @@ export function compareViaBridge(
           lat,
           lon,
           pincode: pincode || null,
+          limit,
           apiBase,
         },
       },
