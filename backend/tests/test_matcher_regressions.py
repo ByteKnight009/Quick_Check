@@ -154,3 +154,28 @@ def test_staples_tata_salt_and_amul_taaza_merge_across_platforms() -> None:
     milk_groups = group_listings(milk_listings, query="Amul milk")
     assert len(milk_groups) == 1
     assert {i.product_id for i in milk_groups[0].listings} == {"bbm", "zm", "bm"}
+
+
+def test_generic_staple_query_prefers_standard_over_specialty_variant() -> None:
+    salt_listings = [
+        _item(Platform.BLINKIT, "bs_lite", "Tata Salt Superlite (30% less sodium)", "Tata Salt", "1 kg", 79),
+        _item(Platform.ZEPTO, "zs_lite", "Tata Salt Superlite (30% less sodium)", "Tata Salt", "1 kg", 79),
+        _item(Platform.INSTAMART, "is_lite", "Tata Salt Superlite (30% less sodium)", "Tata Salt", "1 kg", 79),
+        _item(Platform.ZEPTO, "zs_std", "Tata Iodised Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.BIGBASKET, "bbs_std", "Vacuum Evaporated Iodized Salt", "Tata Salt", "1 kg", 28),
+    ]
+    generic_groups = group_listings(salt_listings, query="Tata salt")
+    assert {i.product_id for i in generic_groups[0].listings} == {"zs_std", "bbs_std"}
+
+    explicit_groups = group_listings(salt_listings, query="Tata salt superlite")
+    assert {i.product_id for i in explicit_groups[0].listings} == {"bs_lite", "zs_lite", "is_lite"}
+
+    maggi_listings = [
+        _item(Platform.BLINKIT, "bm_dbl", "MAGGI Double Masala Noodles", "Maggi", "95 g", 25),
+        _item(Platform.ZEPTO, "zm_dbl", "MAGGI Double Masala Noodles", "Maggi", "95 g", 25),
+        _item(Platform.INSTAMART, "im_dbl", "MAGGI Double Masala Noodles", "Maggi", "95 g", 20),
+        _item(Platform.BLINKIT, "bm_std", "Maggi 2-Minute Masala Noodles", "Maggi", "280 g", 56),
+        _item(Platform.ZEPTO, "zm_std", "Maggi Masala Instant Noodles", "Maggi", "280 g", 58),
+    ]
+    maggi_groups = group_listings(maggi_listings, query="Maggi")
+    assert {i.product_id for i in maggi_groups[0].listings} == {"bm_std", "zm_std"}
