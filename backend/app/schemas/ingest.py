@@ -17,5 +17,5 @@ class IngestCompareRequest(BaseModel):
     lat: float | None = Field(default=None, ge=-90.0, le=90.0)
     lon: float | None = Field(default=None, ge=-180.0, le=180.0)
     pincode: str | None = Field(default=None, pattern=r"^\d{6}$")
-    limit_per_platform: int = Field(default=20, ge=1, le=50)
+    limit_per_platform: int = Field(default=30, ge=1, le=50)
     payloads: list[RawPlatformPayload] = Field(min_length=1, max_length=5)
