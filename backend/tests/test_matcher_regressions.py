@@ -179,3 +179,18 @@ def test_generic_staple_query_prefers_standard_over_specialty_variant() -> None:
     ]
     maggi_groups = group_listings(maggi_listings, query="Maggi")
     assert {i.product_id for i in maggi_groups[0].listings} == {"bm_std", "zm_std"}
+
+
+def test_tata_salt_merges_iodised_and_demotes_crystal() -> None:
+    listings = [
+        _item(Platform.BLINKIT, "bs", "Tata Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.ZEPTO, "zs", "Tata Iodised Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.INSTAMART, "is", "Tata Salt Vacuum Evaporated Iodised", "Tata Salt", "1 kg", 29),
+        _item(Platform.BIGBASKET, "bbs", "Vacuum Evaporated Iodized Salt", "Tata Salt", "1 kg", 28),
+        _item(Platform.INSTAMART, "ic", "Tata Crystal Salt", "Tata Salt", "1 kg", 21),
+        _item(Platform.ZEPTO, "zc", "Tata Crystal Salt", "Tata Salt", "1 kg", 22),
+    ]
+    groups = group_listings(listings, query="Tata salt")
+    assert len(groups) == 2
+    assert {i.product_id for i in groups[0].listings} == {"bs", "zs", "is", "bbs"}
+    assert {i.product_id for i in groups[1].listings} == {"ic", "zc"}
