@@ -1,6 +1,7 @@
 import asyncio
 import time
 from dataclasses import dataclass
+from itertools import combinations
 
 from app.core.config import Settings
 from app.schemas.basket import (
@@ -31,38 +32,38 @@ class PlatformFeeRule:
     small_cart_threshold: float
 
 
-# Typical Indian quick-commerce fee estimates (INR)
+# Reported Indian quick-commerce baseline fee estimates (INR, Dec 2026; excludes surge/rain)
 _DEFAULT_FEE_RULES: dict[str, PlatformFeeRule] = {
     Platform.BLINKIT.value: PlatformFeeRule(
-        handling_fee=4.0,
-        delivery_fee=25.0,
+        handling_fee=13.0,
+        delivery_fee=35.0,
         free_delivery_threshold=199.0,
         small_cart_fee=20.0,
         small_cart_threshold=99.0,
     ),
     Platform.ZEPTO.value: PlatformFeeRule(
-        handling_fee=5.0,
-        delivery_fee=25.0,
-        free_delivery_threshold=199.0,
-        small_cart_fee=25.0,
-        small_cart_threshold=99.0,
-    ),
-    Platform.INSTAMART.value: PlatformFeeRule(
-        handling_fee=5.0,
-        delivery_fee=25.0,
+        handling_fee=13.0,
+        delivery_fee=30.0,
         free_delivery_threshold=199.0,
         small_cart_fee=20.0,
         small_cart_threshold=99.0,
     ),
+    Platform.INSTAMART.value: PlatformFeeRule(
+        handling_fee=13.68,
+        delivery_fee=36.0,
+        free_delivery_threshold=199.0,
+        small_cart_fee=15.0,
+        small_cart_threshold=99.0,
+    ),
     Platform.BIGBASKET.value: PlatformFeeRule(
-        handling_fee=5.0,
+        handling_fee=6.0,
         delivery_fee=25.0,
         free_delivery_threshold=199.0,
         small_cart_fee=15.0,
         small_cart_threshold=99.0,
     ),
     Platform.FLIPKART_MINUTES.value: PlatformFeeRule(
-        handling_fee=5.0,
+        handling_fee=8.0,
         delivery_fee=25.0,
         free_delivery_threshold=199.0,
         small_cart_fee=15.0,
@@ -71,8 +72,8 @@ _DEFAULT_FEE_RULES: dict[str, PlatformFeeRule] = {
 }
 
 _FALLBACK_FEE_RULE = PlatformFeeRule(
-    handling_fee=5.0,
-    delivery_fee=25.0,
+    handling_fee=12.0,
+    delivery_fee=30.0,
     free_delivery_threshold=199.0,
     small_cart_fee=20.0,
     small_cart_threshold=99.0,
@@ -131,15 +132,131 @@ def _to_option(listing: ProductListing) -> BasketOption:
     )
 
 
+def _listing_mode_key(item: ProductListing, mode: BasketMode) -> tuple[float, float]:
+    unit_val = item.price_per_base_unit if item.price_per_base_unit is not None else float("inf")
+    if mode == "unit" and item.price_per_base_unit is not None:
+        return (round(item.price_per_base_unit, 2), round(item.selling_price, 2))
+    return (round(item.selling_price, 2), round(unit_val, 2))
+
+
+def _option_mode_key(opt: BasketOption, mode: BasketMode) -> tuple[float, float]:
+    unit_val = opt.price_per_base_unit if opt.price_per_base_unit is not None else float("inf")
+    if mode == "unit" and opt.price_per_base_unit is not None:
+        return (round(opt.price_per_base_unit, 2), round(opt.selling_price, 2))
+    return (round(opt.selling_price, 2), round(unit_val, 2))
+
+
 def _pick_best(items: list[ProductListing], mode: BasketMode) -> ProductListing:
     if mode == "unit":
         unit_items = [i for i in items if i.price_per_base_unit is not None]
         if unit_items:
-            return min(
-                unit_items,
-                key=lambda x: (x.price_per_base_unit, x.selling_price),
+            return min(unit_items, key=lambda x: _listing_mode_key(x, "unit"))
+    return min(items, key=lambda x: _listing_mode_key(x, "pack"))
+
+
+def _pack_size(item: ProductListing) -> float | None:
+    if item.quantity_value is not None and item.quantity_value > 0:
+        return float(item.quantity_value)
+    if item.price_per_base_unit is not None and item.price_per_base_unit > 0:
+        return item.selling_price / item.price_per_base_unit
+    return None
+
+
+def _pick_for_platform(
+    p_items: list[ProductListing],
+    ref_best: ProductListing,
+    mode: BasketMode,
+) -> ProductListing:
+    """Prefer a pack size matching ref_best (+/-15%) when carried, else mode best."""
+    ref_size = _pack_size(ref_best)
+    if ref_size is not None and ref_size > 0:
+        same_pack = []
+        for item in p_items:
+            if item.quantity_unit != ref_best.quantity_unit:
+                continue
+            item_size = _pack_size(item)
+            if item_size is not None and abs(item_size - ref_size) / ref_size <= 0.15:
+                same_pack.append(item)
+        if same_pack:
+            return _pick_best(same_pack, mode)
+    return _pick_best(p_items, mode)
+
+
+def _assign_subset_carts(
+    subset: tuple[str, ...],
+    found_rows: list[tuple[str, dict[str, BasketOption]]],
+    *,
+    mode: BasketMode,
+    include_fees: bool,
+    free_delivery_set: set[str],
+    preferred_platform: str | None,
+) -> tuple[dict[str, list[str]], dict[str, float], float, float, float]:
+    """Assign each found item to a platform in subset, consolidating ties to minimize fees."""
+    sums: dict[str, float] = {p: 0.0 for p in subset}
+    items_by_plat: dict[str, list[str]] = {p: [] for p in subset}
+    tied_rows: list[tuple[str, dict[str, BasketOption], list[str]]] = []
+
+    for item_name, opts in found_rows:
+        avail = [(p, opts[p]) for p in subset if p in opts]
+        best_key = min(_option_mode_key(opt, mode) for _, opt in avail)
+        tied_plats = [p for p, opt in avail if _option_mode_key(opt, mode) == best_key]
+
+        if len(tied_plats) == 1:
+            winner = tied_plats[0]
+            sums[winner] += opts[winner].selling_price
+            items_by_plat[winner].append(item_name)
+        else:
+            tied_rows.append((item_name, opts, tied_plats))
+
+    # Place larger tied items first so they efficiently clear free-delivery / small-cart thresholds
+    tied_rows.sort(
+        key=lambda row: max(row[1][p].selling_price for p in row[2]),
+        reverse=True,
+    )
+
+    def _subset_fee_total(cur_sums: dict[str, float]) -> float:
+        return round(
+            sum(
+                estimate_platform_fees(
+                    p,
+                    round(sub, 2),
+                    include_fees=include_fees,
+                    free_delivery=p in free_delivery_set,
+                ).total_fees
+                for p, sub in cur_sums.items()
+                if sub > 0
+            ),
+            2,
+        )
+
+    for item_name, opts, tied_plats in tied_rows:
+        best_p = tied_plats[0]
+        best_score: tuple[float, float, int, int, float] | None = None
+        for p in tied_plats:
+            trial_sums = dict(sums)
+            trial_sums[p] += opts[p].selling_price
+            trial_fees = _subset_fee_total(trial_sums)
+            trial_grand = round(sum(trial_sums.values()) + trial_fees, 2)
+            # Minimize grand total & fees, prefer consolidating onto existing/preferred carts
+            score = (
+                trial_grand,
+                trial_fees,
+                0 if len(items_by_plat[p]) > 0 else 1,
+                0 if p == preferred_platform else 1,
+                -sums[p],
             )
-    return min(items, key=lambda x: x.selling_price)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_p = p
+        sums[best_p] += opts[best_p].selling_price
+        items_by_plat[best_p].append(item_name)
+
+    used_items = {p: lst for p, lst in items_by_plat.items() if lst}
+    used_sums = {p: round(sums[p], 2) for p in used_items}
+    item_total = round(sum(used_sums.values()), 2)
+    fee_total = _subset_fee_total(used_sums)
+    grand_total = round(item_total + fee_total, 2)
+    return used_items, used_sums, item_total, fee_total, grand_total
 
 
 async def compare_basket(
@@ -154,7 +271,7 @@ async def compare_basket(
     free_delivery_platforms: list[str] | None = None,
     prefetched_comparisons: dict[str, CompareResponse] | None = None,
 ) -> BasketResponse:
-    """Compare a multi-item grocery list for split-order vs. single-platform checkout."""
+    """Compare a multi-item grocery list for fee-optimal split vs. single-platform checkout."""
     started = time.perf_counter()
 
     cleaned_items: list[str] = []
@@ -188,7 +305,7 @@ async def compare_basket(
         return await aggregator.compare(
             item,
             location,
-            limit_per_platform=10,
+            limit_per_platform=20,
             use_cache=use_cache,
         )
 
@@ -199,13 +316,20 @@ async def compare_basket(
         for p in settings.enabled_platforms
         if p in Platform._value2member_map_
     ]
+    # Also include any platform returned in prefetched bridge comparisons (e.g. bigbasket)
+    for resp in responses:
+        for st in resp.platform_statuses:
+            if st.platform not in enabled_plats:
+                enabled_plats.append(st.platform)
+        for grp in resp.groups:
+            for lst in grp.listings:
+                if lst.platform not in enabled_plats:
+                    enabled_plats.append(lst.platform)
+
     platform_sums: dict[str, float] = {p.value: 0.0 for p in enabled_plats}
     platform_missing: dict[str, list[str]] = {p.value: [] for p in enabled_plats}
-    split_sums: dict[str, float] = {}
-    split_items: dict[str, list[str]] = {}
 
-    item_breakdown: list[BasketItemResult] = []
-    split_total = 0.0
+    raw_rows: list[tuple[str, bool, str | None, dict[str, BasketOption]]] = []
 
     for item_name, resp in zip(cleaned_items, responses, strict=True):
         top_group = next(
@@ -213,62 +337,25 @@ async def compare_basket(
             None,
         )
         if top_group is None:
-            item_breakdown.append(BasketItemResult(query=item_name, found=False))
+            raw_rows.append((item_name, False, None, {}))
             for p in enabled_plats:
                 platform_missing[p.value].append(item_name)
             continue
 
         in_stock = [i for i in top_group.listings if i.in_stock]
-        chosen_best = _pick_best(in_stock, mode)
-        split_total += chosen_best.selling_price
-
-        chosen_plat = chosen_best.platform.value
-        split_sums[chosen_plat] = split_sums.get(chosen_plat, 0.0) + chosen_best.selling_price
-        split_items.setdefault(chosen_plat, []).append(item_name)
+        ref_best = _pick_best(in_stock, mode)
 
         platform_options: dict[str, BasketOption] = {}
         for p in enabled_plats:
             p_items = [i for i in in_stock if i.platform == p]
             if p_items:
-                best_p = _pick_best(p_items, mode)
+                best_p = _pick_for_platform(p_items, ref_best, mode)
                 platform_sums[p.value] += best_p.selling_price
                 platform_options[p.value] = _to_option(best_p)
             else:
                 platform_missing[p.value].append(item_name)
 
-        item_breakdown.append(
-            BasketItemResult(
-                query=item_name,
-                found=True,
-                matched_title=top_group.canonical_title,
-                best_option=_to_option(chosen_best),
-                platform_options=platform_options,
-            )
-        )
-
-    split_platform_carts: dict[str, SplitPlatformCart] = {}
-    for pname, p_items in split_items.items():
-        cart_subtotal = round(split_sums[pname], 2)
-        cart_fees = estimate_platform_fees(
-            pname,
-            cart_subtotal,
-            include_fees=include_fees,
-            free_delivery=pname in free_delivery_set,
-        )
-        split_platform_carts[pname] = SplitPlatformCart(
-            item_count=len(p_items),
-            items=p_items,
-            subtotal=cart_subtotal,
-            fees=cart_fees,
-            estimated_total=round(cart_subtotal + cart_fees.total_fees, 2),
-        )
-
-    split_order_total = round(split_total, 2)
-    split_order_fees = round(
-        sum(cart.fees.total_fees for cart in split_platform_carts.values()),
-        2,
-    )
-    split_order_grand_total = round(split_order_total + split_order_fees, 2)
+        raw_rows.append((item_name, True, top_group.canonical_title, platform_options))
 
     single_platform_totals: dict[str, SinglePlatformBasket] = {}
     for p in enabled_plats:
@@ -297,9 +384,6 @@ async def compare_basket(
     best_single_platform: str | None = None
     best_single_total: float | None = None
     best_single_grand_total: float | None = None
-    split_savings: float | None = None
-    net_split_savings: float | None = None
-    recommended_strategy: CheckoutStrategy | None = None
 
     if complete_platforms:
         best_single_platform, best_stats = min(
@@ -311,6 +395,116 @@ async def compare_basket(
         )
         best_single_total = best_stats.subtotal
         best_single_grand_total = best_stats.estimated_total
+
+    # Exact subset search across all non-empty platform combinations covering found items
+    found_rows = [
+        (item_name, opts)
+        for item_name, found, _, opts in raw_rows
+        if found and opts
+    ]
+    active_plats = [
+        p.value
+        for p in enabled_plats
+        if any(p.value in opts for _, opts in found_rows)
+    ]
+
+    best_assignment: tuple[dict[str, list[str]], dict[str, float], float, float, float] | None = (
+        None
+    )
+    best_assignment_rank: tuple[float, int, float, int] | None = None
+
+    if found_rows and active_plats:
+        for size in range(1, len(active_plats) + 1):
+            for subset in combinations(active_plats, size):
+                subset_set = set(subset)
+                if not all(any(p in subset_set for p in opts) for _, opts in found_rows):
+                    continue
+                assigned = _assign_subset_carts(
+                    subset,
+                    found_rows,
+                    mode=mode,
+                    include_fees=include_fees,
+                    free_delivery_set=free_delivery_set,
+                    preferred_platform=best_single_platform,
+                )
+                used_items, _, item_tot, _, grand_tot = assigned
+                metric_tot = grand_tot if include_fees else item_tot
+                # Minimize total spend first, then fewest apps, then item subtotal
+                rank = (
+                    metric_tot,
+                    len(used_items),
+                    item_tot,
+                    0 if (len(used_items) == 1 and best_single_platform in used_items) else 1,
+                )
+                if best_assignment_rank is None or rank < best_assignment_rank:
+                    best_assignment_rank = rank
+                    best_assignment = assigned
+
+    split_platform_carts: dict[str, SplitPlatformCart] = {}
+    if best_assignment is not None:
+        used_items, used_sums, split_order_total, split_order_fees, split_order_grand_total = (
+            best_assignment
+        )
+        for pname, p_items in used_items.items():
+            cart_subtotal = used_sums[pname]
+            cart_fees = estimate_platform_fees(
+                pname,
+                cart_subtotal,
+                include_fees=include_fees,
+                free_delivery=pname in free_delivery_set,
+            )
+            split_platform_carts[pname] = SplitPlatformCart(
+                item_count=len(p_items),
+                items=p_items,
+                subtotal=cart_subtotal,
+                fees=cart_fees,
+                estimated_total=round(cart_subtotal + cart_fees.total_fees, 2),
+            )
+    else:
+        split_order_total = 0.0
+        split_order_fees = 0.0
+        split_order_grand_total = 0.0
+
+    # Preferred platform for breaking table "Best Pick" ties consistently with the winning cart
+    primary_cart_plat = best_single_platform
+    if split_platform_carts:
+        primary_cart_plat = max(
+            split_platform_carts.items(),
+            key=lambda kv: (kv[1].item_count, kv[1].subtotal),
+        )[0]
+
+    item_breakdown: list[BasketItemResult] = []
+    for item_name, found, canonical_title, platform_options in raw_rows:
+        if not found or not platform_options:
+            item_breakdown.append(BasketItemResult(query=item_name, found=False))
+            continue
+
+        best_key = min(_option_mode_key(opt, mode) for opt in platform_options.values())
+        tied_opts = [
+            opt for opt in platform_options.values() if _option_mode_key(opt, mode) == best_key
+        ]
+        chosen_opt = next(
+            (opt for opt in tied_opts if opt.platform == primary_cart_plat),
+            next(
+                (opt for opt in tied_opts if opt.platform in split_platform_carts),
+                tied_opts[0],
+            ),
+        )
+        item_breakdown.append(
+            BasketItemResult(
+                query=item_name,
+                found=True,
+                matched_title=canonical_title,
+                best_option=chosen_opt,
+                platform_options=platform_options,
+            )
+        )
+
+    split_savings: float | None = None
+    net_split_savings: float | None = None
+    recommended_strategy: CheckoutStrategy | None = None
+
+    if complete_platforms and best_single_total is not None and best_single_grand_total is not None:
         split_savings = round(max(0.0, best_single_total - split_order_total), 2)
         net_split_savings = round(best_single_grand_total - split_order_grand_total, 2)
         recommended_strategy = (
