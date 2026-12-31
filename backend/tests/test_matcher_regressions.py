@@ -62,3 +62,32 @@ def test_lays_chile_lemon_merges_with_chilli_lemon() -> None:
     groups = group_listings(listings, query="Lays")
     assert len(groups) == 1
     assert {i.product_id for i in groups[0].listings} == {"zl", "bl"}
+def test_oily_skin_cleanser_cross_platform_variants_merge() -> None:
+    listings = [
+        _item(
+            Platform.INSTAMART,
+            "ic",
+            "CeraVe Foaming Cleanser For Normal to Oily Skin with 3 Essential Ceramides,Niacinamide & Hyaluronic Acid",
+            "Cera Ve",
+            "88 ml",
+            503,
+        ),
+        _item(
+            Platform.ZEPTO,
+            "zc",
+            "CeraVe Foaming Cleanser Face Wash For Oily Skin With Hyaluronic Acid, Ceramides & Niacinamide",
+            "CeraVe",
+            "88 ml",
+            493,
+        ),
+        _item(Platform.BLINKIT, "bd", "The Derma Co 2 % Niacinamide Oily Skin Cleanser", "The Derma Co", "100 ml", 287),
+        _item(Platform.ZEPTO, "zd", "The Derma Co 2% Niacinamide Oily Skin Cleanser", "The Derma Co", "125 ml", 352),
+        _item(Platform.BLINKIT, "bh", "Hyphen Oil Control Daily Exfoliating Cleanser (For Oily Skin)", "Hyphen", "100 ml", 284),
+        _item(Platform.ZEPTO, "zh", "HYPHEN Oil Control Daily Exfoliating Cleanser | For Oily Skin", "Hyphen", "100 ml", 282),
+    ]
+    groups = group_listings(listings, query="oily skin cleanser")
+    assert len(groups) == 3
+    id_sets = [{i.product_id for i in g.listings} for g in groups]
+    assert {"ic", "zc"} in id_sets
+    assert {"bd", "zd"} in id_sets
+    assert {"bh", "zh"} in id_sets
