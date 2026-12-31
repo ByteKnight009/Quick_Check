@@ -28,6 +28,9 @@ _BOILERPLATE_PHRASES: tuple[str, ...] = (
     "pasteurised",
     "pasteurized",
     "uht",
+    "2 minute",
+    "2 minutes",
+    "2 min",
 )
 
 # Packaging/noise tokens only — avoids stripping differentiating words like "fresh"
@@ -129,6 +132,9 @@ _ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
         "caffeine free",
         "diet",
         "lite",
+        "superlite",
+        "less sodium",
+        "low sodium",
         "light",
         "plus",
         "sugar free",
@@ -235,6 +241,50 @@ _ASYMMETRIC_MODIFIERS: frozenset[str] = frozenset(
         "sizzling",
         "crispz",
         "onion",
+    }
+)
+
+
+# Specialty variants demoted on generic queries unless the user explicitly asks for them
+_SPECIALTY_VARIANT_MODIFIERS: frozenset[str] = frozenset(
+    {
+        "superlite",
+        "lite",
+        "light",
+        "less sodium",
+        "low sodium",
+        "zero",
+        "diet",
+        "sugar free",
+        "sugarfree",
+        "no sugar",
+        "unsweetened",
+        "double",
+        "special",
+        "korean",
+        "ramen",
+        "cheesy",
+        "atta",
+        "oats",
+        "cuppa",
+        "cup",
+        "pazzta",
+        "pasta",
+        "rock",
+        "pink",
+        "black",
+        "sendha",
+        "kala",
+        "organic",
+        "a2",
+        "lactose free",
+        "gluten free",
+        "high protein",
+        "decaf",
+        "jain",
+        "no onion",
+        "baby",
+        "kids",
     }
 )
 
@@ -536,7 +586,9 @@ def group_listings(
                 return True
         return False
 
-    def _group_rank(g: MatchedProductGroup) -> tuple[bool, bool, int, float, int, float]:
+    query_specialty = _extract_phrases(norm_query_syn, _SPECIALTY_VARIANT_MODIFIERS)
+
+    def _group_rank(g: MatchedProductGroup) -> tuple[bool, bool, int, bool, float, int, float]:
         has_stock = any(i.in_stock for i in g.listings)
         platform_count = len({i.platform for i in g.listings})
         raw_group_text = " ".join(
@@ -549,6 +601,11 @@ def group_listings(
         group_token_set = set(group_tokens)
 
         query_conflict = _has_query_conflict(group_text_syn)
+        has_unrequested_specialty = (
+            bool(_extract_phrases(group_text_syn, _SPECIALTY_VARIANT_MODIFIERS) - query_specialty)
+            if norm_query_syn
+            else False
+        )
         if query_tokens:
             matched_q = sum(1 for qt in query_tokens if qt in group_token_set)
             cov = matched_q / len(query_tokens)
@@ -564,7 +621,15 @@ def group_listings(
             if g.best_unit_price is not None
             else (g.best_price if g.best_price is not None else float("inf"))
         )
-        return (not has_stock, query_conflict, cov_tier, rel_bucket, -platform_count, price_sort)
+        return (
+            not has_stock,
+            query_conflict,
+            cov_tier,
+            has_unrequested_specialty,
+            rel_bucket,
+            -platform_count,
+            price_sort,
+        )
 
     groups.sort(key=_group_rank)
     return groups
