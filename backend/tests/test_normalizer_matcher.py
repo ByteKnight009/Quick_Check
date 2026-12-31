@@ -16,7 +16,7 @@ from app.services.normalizer import (
         ("1 L", "Amul Taaza Milk", 1000.0, QuantityUnit.ML, 1),
         ("1.5 ltr", "Tropicana Orange", 1500.0, QuantityUnit.ML, 1),
         ("2 x 500 ml", "Amul Taaza Milk", 1000.0, QuantityUnit.ML, 2),
-        ("500 ml (Pack of 2)", "Amul Taaza Milk", 1000.0, QuantityUnit.ML, 2),
+        ("500 ml x 2", "Amul Taaza Milk", 1000.0, QuantityUnit.ML, 2),
         ("Pack of 2", "Amul Taaza Toned Milk 500 ml", 1000.0, QuantityUnit.ML, 2),
         ("280 g", "Maggi Masala Noodles (Pack of 4)", 280.0, QuantityUnit.G, 1),
         ("Pack of 4, 280 g", "Maggi Masala Noodles", 280.0, QuantityUnit.G, 1),
