@@ -455,7 +455,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
             </div>
           )}
 
-          <div className={`grid gap-4 sm:grid-cols-2 ${platformKeys.length >= 4 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+          <div className={`grid gap-4 sm:grid-cols-2 ${platformKeys.length >= 4 ? "lg:grid-cols-3 xl:grid-cols-5" : "lg:grid-cols-4"}`}>
             <div
               className={`rounded-2xl border p-4 ${
                 basket.recommended_strategy === "split"
@@ -529,20 +529,20 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                         : "border-slate-800 bg-slate-900/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
                       {meta.name} Only
                     </span>
                     {stats.complete_basket ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-emerald-400">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {isWinner ? "Best" : "Complete"}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300">
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-amber-300">
                         <XCircle className="h-3.5 w-3.5" />
                         Missing {stats.missing_items.length}
                       </span>
