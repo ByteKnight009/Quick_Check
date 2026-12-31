@@ -56,7 +56,7 @@ def ingest_raw_payloads(
     location: LocationContext,
     payloads: list[RawPlatformPayload],
     *,
-    limit_per_platform: int = 20,
+    limit_per_platform: int = 30,
 ) -> CompareResponse:
     """Parse browser-fetched raw platform payloads, normalize quantities, and cluster SKUs."""
     started = time.perf_counter()
