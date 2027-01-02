@@ -187,6 +187,7 @@ export default function BasketComparator({ activeLocation, bridgeActive = false 
                 lat: activeLocation.lat,
                 lon: activeLocation.lon,
                 pincode: activeLocation.pincode,
+                label: activeLocation.label,
                 limit: 30,
               },
               controller.signal,
