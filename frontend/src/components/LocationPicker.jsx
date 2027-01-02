@@ -519,6 +519,13 @@ export default function LocationPicker({
         const lat = Number(pos.coords.latitude.toFixed(4));
         const lon = Number(pos.coords.longitude.toFixed(4));
         const acc = Math.round(pos.coords.accuracy || 0);
+        if (acc > 3000) {
+          const km = (acc / 1000).toFixed(1);
+          setModalGpsNotice(
+            `Desktop browser only gave a rough IP estimate (~${km} km radius), so the pin was not moved. Search your area/pincode above or enable Windows Location Services.`,
+          );
+          return;
+        }
         const zoom = acc > 500 ? 14 : acc > 150 ? 16 : 18;
         if (acc > 200) {
           const distLabel = acc >= 1000 ? `${(acc / 1000).toFixed(1)} km` : `${acc} m`;
