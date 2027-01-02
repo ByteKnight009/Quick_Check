@@ -13,7 +13,7 @@ function nextRequestId() {
   return `qc-${Date.now()}-${seq}`;
 }
 
-export const MIN_BRIDGE_VERSION = "0.2.2";
+export const MIN_BRIDGE_VERSION = "0.2.3";
 
 export function isBridgeOutdated(version, minVersion = MIN_BRIDGE_VERSION) {
   if (!version) return false;
@@ -103,7 +103,7 @@ function mergeFetchErrors(data, fetchErrors) {
 }
 
 export function compareViaBridge(
-  { query, lat, lon, pincode, limit = 30, apiBase = DEFAULT_API_BASE },
+  { query, lat, lon, pincode, label = null, limit = 30, apiBase = DEFAULT_API_BASE },
   signal,
   { timeoutMs = 30000 } = {},
 ) {
@@ -179,9 +179,94 @@ export function compareViaBridge(
           lat,
           lon,
           pincode: pincode || null,
+          label: label || null,
           limit,
           apiBase,
         },
+      },
+      window.location.origin,
+    );
+  });
+}
+
+export function checkLocationViaBridge(
+  { lat, lon, pincode = null, label = "" },
+  signal,
+  { timeoutMs = 22000 } = {},
+) {
+  const installedVer = getInjectedBridgeVersion();
+  if (!installedVer) {
+    return Promise.reject(new Error("Browser Bridge extension is not active."));
+  }
+  if (isBridgeOutdated(installedVer, "0.2.3")) {
+    return Promise.reject(
+      new Error(`Update Browser Bridge ZIP to v0.2.3 (installed: v${installedVer}) for live 4-app availability checks.`),
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+
+    const requestId = nextRequestId();
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Location availability check timed out."));
+    }, timeoutMs);
+
+    const onMessage = (event) => {
+      if (event.source !== window) return;
+      const msg = event.data;
+      if (
+        msg?.source !== BRIDGE_SOURCE ||
+        msg.type !== "QUICKCHECK_CHECK_LOCATION_RESULT" ||
+        msg.requestId !== requestId
+      ) {
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      if (!msg.ok) {
+        const rawErr = msg.error || "Location availability check failed.";
+        if (rawErr.includes("Extension context invalidated")) {
+          reject(new Error("QuickCheck extension was reloaded - refresh this tab to reconnect."));
+          return;
+        }
+        reject(new Error(rawErr));
+        return;
+      }
+      resolve(msg.results || {});
+    };
+
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    window.addEventListener("message", onMessage);
+    window.postMessage(
+      {
+        source: WEBAPP_SOURCE,
+        type: "QUICKCHECK_CHECK_LOCATION",
+        requestId,
+        payload: { lat, lon, pincode: pincode || null, label: label || "" },
       },
       window.location.origin,
     );
