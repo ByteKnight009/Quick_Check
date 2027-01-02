@@ -18,7 +18,10 @@ import {
   X,
 } from "lucide-react";
 import { reverseLocation, searchLocations } from "../api";
-import { CITY_PRESETS } from "../constants";
+import { checkLocationViaBridge } from "../bridge";
+import { CITY_PRESETS, getPlatformMeta } from "../constants";
+
+const CHECK_PLATFORMS = ["blinkit", "zepto", "instamart", "bigbasket"];
 
 const ADDRESS_TAGS = [
   { id: "Home", label: "Home", Icon: Home },
@@ -34,6 +37,8 @@ export default function LocationPicker({
   onSaveLocation,
   onDeleteLocation,
   gpsBusy = false,
+  bridgeActive = false,
+  bridgeVersion = null,
   compact = false,
   className = "",
 }) {
@@ -59,6 +64,10 @@ export default function LocationPicker({
   const [resolvingPin, setResolvingPin] = useState(false);
   const [modalGpsBusy, setModalGpsBusy] = useState(false);
   const [modalGpsErr, setModalGpsErr] = useState("");
+  const [checkingAvail, setCheckingAvail] = useState(false);
+  const [availResults, setAvailResults] = useState(null);
+  const [availErr, setAvailErr] = useState("");
+  const availAbortRef = useRef(null);
 
   // Tag & optional custom nickname before confirming
   const [addressTag, setAddressTag] = useState("");
@@ -92,6 +101,9 @@ export default function LocationPicker({
     setResults([]);
     setSearchErr("");
     setModalGpsErr("");
+    setAvailResults(null);
+    setAvailErr("");
+    setCheckingAvail(false);
     setShowManual(false);
     setManualErr("");
 
@@ -171,6 +183,8 @@ export default function LocationPicker({
       const lat = Number(center.lat.toFixed(4));
       const lon = Number(center.lng.toFixed(4));
       setPinCoords({ lat, lon });
+      setAvailResults(null);
+      setAvailErr("");
 
       if (skipNextReverseRef.current) {
         skipNextReverseRef.current = false;
@@ -228,6 +242,8 @@ export default function LocationPicker({
     const rlat = Number(Number(lat).toFixed(4));
     const rlon = Number(Number(lon).toFixed(4));
     setPinCoords({ lat: rlat, lon: rlon });
+    setAvailResults(null);
+    setAvailErr("");
 
     if (preResolved) {
       skipNextReverseRef.current = true;
@@ -313,6 +329,37 @@ export default function LocationPicker({
       flyMapTo(lat, lon, 16, null);
     }
     setShowManual(false);
+  }
+
+  async function handleCheckAvailability() {
+    if (availAbortRef.current) availAbortRef.current.abort();
+    const controller = new AbortController();
+    availAbortRef.current = controller;
+    setCheckingAvail(true);
+    setAvailErr("");
+    setAvailResults(null);
+    try {
+      const res = await checkLocationViaBridge(
+        {
+          lat: pinCoords.lat,
+          lon: pinCoords.lon,
+          pincode: resolved.pincode || null,
+          label: resolved.label || "",
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setAvailResults(res);
+      }
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        setAvailErr(err.message || "Availability check failed.");
+      }
+    } finally {
+      if (availAbortRef.current === controller) {
+        setCheckingAvail(false);
+      }
+    }
   }
 
   function handleConfirmPinnedLocation() {
@@ -532,6 +579,69 @@ export default function LocationPicker({
                     />
                   </div>
 
+                  {/* Live 4-App Serviceability & ETA Check */}
+                  <div className="mt-3 rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-300">
+                        Live delivery check (Blinkit, Zepto, Instamart, BigBasket)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCheckAvailability}
+                        disabled={!bridgeActive || checkingAvail || resolvingPin}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${checkingAvail ? "animate-spin" : ""}`} />
+                        {checkingAvail ? "Checking 4 apps..." : "Check availability"}
+                      </button>
+                    </div>
+
+                    {!bridgeActive && (
+                      <p className="mt-1.5 text-[11px] text-slate-500">
+                        Turn on Browser Bridge ({bridgeVersion ? `v${bridgeVersion}` : "v0.2.3"}) to
+                        verify live store availability &amp; ETA before confirming.
+                      </p>
+                    )}
+
+                    {availErr && (
+                      <p className="mt-1.5 text-[11px] text-amber-300">{availErr}</p>
+                    )}
+
+                    {availResults && (
+                      <div className="mt-2 grid grid-cols-2 gap-1.5">
+                        {CHECK_PLATFORMS.map((plat) => {
+                          const meta = getPlatformMeta(plat);
+                          const info = availResults[plat] || { status: "error", detail: "No response" };
+                          const tone =
+                            info.status === "serviceable"
+                              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                              : info.status === "unserviceable"
+                                ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                                : "border-amber-500/35 bg-amber-500/10 text-amber-200";
+                          return (
+                            <div
+                              key={plat}
+                              title={info.detail || ""}
+                              className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] ${tone}`}
+                            >
+                              <span className="inline-flex items-center gap-1.5 font-medium">
+                                <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+                                {meta.name}
+                              </span>
+                              <span className="truncate font-mono text-[10px]">
+                                {info.status === "serviceable"
+                                  ? info.eta || info.detail || "OK"
+                                  : info.status === "unserviceable"
+                                    ? "Unavailable"
+                                    : "Error"}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={handleConfirmPinnedLocation}
@@ -683,8 +793,8 @@ export default function LocationPicker({
                 </div>
 
                 <p className="mt-4 border-t border-slate-800 pt-2.5 text-[11px] leading-relaxed text-slate-500">
-                  Pinned coordinates automatically switch Blinkit &amp; Zepto stores. Instamart
-                  &amp; BigBasket use the delivery address selected in their browser tabs.
+                  Bridge v0.2.3 syncs your pinned location across Blinkit, Zepto, Instamart, and
+                  BigBasket automatically.
                 </p>
               </div>
             </div>
