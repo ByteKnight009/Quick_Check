@@ -6,7 +6,11 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings
 from app.main import create_app
 from app.schemas.location import LocationSuggestion
-from app.services.geocoder import clear_geocoder_cache, reverse_geocode, search_locations
+from app.services.geocoder import (
+    clear_geocoder_cache,
+    reverse_geocode,
+    search_locations,
+)
 
 
 @pytest.mark.asyncio
