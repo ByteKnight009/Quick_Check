@@ -1,10 +1,15 @@
+import asyncio
+import json
 import re
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
-
-import httpx
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from app.schemas.location import LocationSuggestion
+
+JsonFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
 _NOMINATIM_BASE = "https://nominatim.openstreetmap.org"
 _PHOTON_SEARCH = "https://photon.komoot.io/api/"
@@ -23,6 +28,24 @@ _reverse_cache: dict[str, tuple[float, LocationSuggestion | None]] = {}
 def clear_geocoder_cache() -> None:
     _search_cache.clear()
     _reverse_cache.clear()
+
+
+def _fetch_json_sync(url: str, params: dict[str, Any]) -> Any:
+    full_url = f"{url}?{urlencode(params)}" if params else url
+    req = Request(
+        full_url,
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/json",
+            "Accept-Language": "en",
+        },
+    )
+    with urlopen(req, timeout=8.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+async def _default_fetch_json(url: str, params: dict[str, Any]) -> Any:
+    return await asyncio.to_thread(_fetch_json_sync, url, params)
 
 
 def _extract_pincode(*values: str | None) -> str | None:
@@ -101,9 +124,8 @@ def _parse_nominatim_item(item: dict[str, Any]) -> LocationSuggestion | None:
     if pincode and pincode not in label and len(label) < 32:
         label = f"{label} ({pincode})"
 
-    loc_id = f"custom-{lat:.4f}-{lon:.4f}"
     return LocationSuggestion(
-        id=loc_id,
+        id=f"custom-{lat:.4f}-{lon:.4f}",
         label=label,
         full_address=display_name or label,
         lat=lat,
@@ -177,11 +199,11 @@ def _prune_cache(cache: dict[str, Any]) -> None:
 
 
 async def _fetch_nominatim_search(
-    client: httpx.AsyncClient,
+    fetcher: JsonFetcher,
     query: str,
     limit: int,
 ) -> list[LocationSuggestion]:
-    params: dict[str, str | int] = {
+    params: dict[str, Any] = {
         "format": "jsonv2",
         "addressdetails": 1,
         "countrycodes": "in",
@@ -192,9 +214,7 @@ async def _fetch_nominatim_search(
     else:
         params["q"] = query
 
-    resp = await client.get(f"{_NOMINATIM_BASE}/search", params=params)
-    resp.raise_for_status()
-    payload = resp.json()
+    payload = await fetcher(f"{_NOMINATIM_BASE}/search", params)
     if not isinstance(payload, list):
         return []
 
@@ -207,9 +227,7 @@ async def _fetch_nominatim_search(
     # Fallback if Nominatim postalcode index missed a valid Indian PIN
     params.pop("postalcode", None)
     params["q"] = f"{query}, India"
-    resp2 = await client.get(f"{_NOMINATIM_BASE}/search", params=params)
-    resp2.raise_for_status()
-    payload2 = resp2.json()
+    payload2 = await fetcher(f"{_NOMINATIM_BASE}/search", params)
     if not isinstance(payload2, list):
         return []
     parsed2 = [
@@ -219,21 +237,19 @@ async def _fetch_nominatim_search(
 
 
 async def _fetch_photon_search(
-    client: httpx.AsyncClient,
+    fetcher: JsonFetcher,
     query: str,
     limit: int,
 ) -> list[LocationSuggestion]:
-    resp = await client.get(
+    payload = await fetcher(
         _PHOTON_SEARCH,
-        params={
+        {
             "q": query,
             "limit": max(limit * 2, 8),
             "lang": "en",
             "bbox": _INDIA_BBOX,
         },
     )
-    resp.raise_for_status()
-    payload = resp.json()
     features = payload.get("features") if isinstance(payload, dict) else None
     if not isinstance(features, list):
         return []
@@ -249,7 +265,7 @@ async def search_locations(
     query: str,
     *,
     limit: int = 6,
-    client: httpx.AsyncClient | None = None,
+    fetcher: JsonFetcher | None = None,
 ) -> list[LocationSuggestion]:
     """Search Indian localities, cities, landmarks, or 6-digit pincodes."""
     cleaned = " ".join(query.strip().split())
@@ -262,38 +278,30 @@ async def search_locations(
     if cached and (now - cached[0]) < _CACHE_TTL_SEC:
         return cached[1]
 
-    owns_client = client is None
-    http = client or httpx.AsyncClient(
-        timeout=httpx.Timeout(8.0),
-        headers={"User-Agent": _USER_AGENT, "Accept-Language": "en"},
-    )
+    fetch = fetcher or _default_fetch_json
+    results: list[LocationSuggestion] = []
     try:
-        results: list[LocationSuggestion] = []
+        results = await _fetch_nominatim_search(fetch, cleaned, limit)
+    except (OSError, ValueError):
+        results = []
+
+    if not results:
         try:
-            results = await _fetch_nominatim_search(http, cleaned, limit)
-        except (httpx.HTTPError, ValueError):
+            results = await _fetch_photon_search(fetch, cleaned, limit)
+        except (OSError, ValueError):
             results = []
 
-        if not results:
-            try:
-                results = await _fetch_photon_search(http, cleaned, limit)
-            except (httpx.HTTPError, ValueError):
-                results = []
-
-        if results:
-            _prune_cache(_search_cache)
-            _search_cache[cache_key] = (now, results)
-        return results
-    finally:
-        if owns_client:
-            await http.aclose()
+    if results:
+        _prune_cache(_search_cache)
+        _search_cache[cache_key] = (now, results)
+    return results
 
 
 async def reverse_geocode(
     lat: float,
     lon: float,
     *,
-    client: httpx.AsyncClient | None = None,
+    fetcher: JsonFetcher | None = None,
 ) -> LocationSuggestion | None:
     """Resolve coordinates to an Indian locality label + pincode."""
     rlat = round(lat, 4)
@@ -304,39 +312,27 @@ async def reverse_geocode(
     if cached and (now - cached[0]) < _CACHE_TTL_SEC:
         return cached[1]
 
-    owns_client = client is None
-    http = client or httpx.AsyncClient(
-        timeout=httpx.Timeout(8.0),
-        headers={"User-Agent": _USER_AGENT, "Accept-Language": "en"},
-    )
+    fetch = fetcher or _default_fetch_json
     try:
-        try:
-            resp = await http.get(
-                f"{_NOMINATIM_BASE}/reverse",
-                params={
-                    "format": "jsonv2",
-                    "lat": f"{rlat:.4f}",
-                    "lon": f"{rlon:.4f}",
-                    "addressdetails": 1,
-                    "zoom": 16,
-                },
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-        except (httpx.HTTPError, ValueError):
-            return None
+        payload = await fetch(
+            f"{_NOMINATIM_BASE}/reverse",
+            {
+                "format": "jsonv2",
+                "lat": f"{rlat:.4f}",
+                "lon": f"{rlon:.4f}",
+                "addressdetails": 1,
+                "zoom": 16,
+            },
+        )
+    except (OSError, ValueError):
+        return None
 
-        if not isinstance(payload, dict) or payload.get("error"):
-            return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        return None
 
-        suggestion = _parse_nominatim_item(payload)
-        if suggestion is not None:
-            suggestion = suggestion.model_copy(
-                update={"id": "gps", "lat": rlat, "lon": rlon}
-            )
-        _prune_cache(_reverse_cache)
-        _reverse_cache[cache_key] = (now, suggestion)
-        return suggestion
-    finally:
-        if owns_client:
-            await http.aclose()
+    suggestion = _parse_nominatim_item(payload)
+    if suggestion is not None:
+        suggestion = suggestion.model_copy(update={"id": "gps", "lat": rlat, "lon": rlon})
+    _prune_cache(_reverse_cache)
+    _reverse_cache[cache_key] = (now, suggestion)
+    return suggestion
