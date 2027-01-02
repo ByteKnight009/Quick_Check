@@ -105,15 +105,43 @@ def _format_short_label(
     return short or fallback.strip()
 
 
+def _extract_city_state_from_text(text: str) -> tuple[str | None, str | None]:
+    parts: list[str] = []
+    for raw in text.split(","):
+        cleaned = _PINCODE_RE.sub("", raw).strip(" -")
+        if not cleaned or cleaned.lower() == "india":
+            continue
+        parts.append(cleaned)
+    if len(parts) >= 2:
+        return parts[-2], parts[-1]
+    if len(parts) == 1:
+        return parts[0], None
+    return None, None
+
+
 def _extract_ola_address_parts(
     components: Any,
 ) -> tuple[str | None, str | None, str | None, str | None]:
-    locality: str | None = None
-    city: str | None = None
+    locality_best: tuple[int, str] | None = None
+    city_best: tuple[int, str] | None = None
     state: str | None = None
     pincode: str | None = None
     if not isinstance(components, list):
-        return locality, city, state, pincode
+        return None, None, None, None
+
+    locality_priority = {
+        "sublocality_level_1": 1,
+        "sublocality": 2,
+        "neighborhood": 3,
+        "neighbourhood": 3,
+        "sublocality_level_2": 4,
+        "sublocality_level_3": 5,
+        "route": 6,
+    }
+    city_priority = {
+        "locality": 1,
+        "administrative_area_level_2": 2,
+    }
 
     for comp in components:
         if not isinstance(comp, dict):
@@ -127,15 +155,25 @@ def _extract_ola_address_parts(
         tset = {str(t).lower() for t in types}
         if not pincode and "postal_code" in tset:
             pincode = _extract_pincode(name)
-        elif not locality and (
-            tset & {"sublocality_level_1", "sublocality", "neighborhood", "neighbourhood", "route"}
-        ):
-            locality = name
-        elif not city and (tset & {"locality", "administrative_area_level_2"}):
-            city = name
-        elif not state and "administrative_area_level_1" in tset:
+        loc_ranks = [locality_priority[t] for t in tset if t in locality_priority]
+        if loc_ranks:
+            rank = min(loc_ranks)
+            if locality_best is None or rank < locality_best[0]:
+                locality_best = (rank, name)
+        city_ranks = [city_priority[t] for t in tset if t in city_priority]
+        if city_ranks:
+            rank = min(city_ranks)
+            if city_best is None or rank < city_best[0]:
+                city_best = (rank, name)
+        if not state and "administrative_area_level_1" in tset:
             state = name
-    return locality, city, state, pincode
+
+    return (
+        locality_best[1] if locality_best else None,
+        city_best[1] if city_best else None,
+        state,
+        pincode,
+    )
 
 
 def _parse_ola_prediction(item: dict[str, Any]) -> LocationSuggestion | None:
@@ -155,13 +193,11 @@ def _parse_ola_prediction(item: dict[str, Any]) -> LocationSuggestion | None:
     )
     main_text = str(sf.get("main_text") or "").strip() or None
     secondary_text = str(sf.get("secondary_text") or "").strip()
-    sec_parts = [p.strip() for p in secondary_text.split(",") if p.strip()]
-    city = sec_parts[0] if sec_parts else None
-    state = sec_parts[1] if len(sec_parts) > 1 else None
+    city, state = _extract_city_state_from_text(description or secondary_text)
     pincode = _extract_pincode(description, secondary_text)
 
     label = _format_short_label(main_text, city, state, description or f"{lat}, {lon}")
-    if pincode and pincode not in label and len(label) < 34:
+    if pincode and pincode not in label and len(label) < 48:
         label = f"{label} ({pincode})"
 
     return LocationSuggestion(
@@ -188,6 +224,10 @@ def _parse_ola_geocode_item(item: dict[str, Any]) -> LocationSuggestion | None:
     formatted = str(item.get("formatted_address") or "").strip()
     name = str(item.get("name") or "").strip() or None
     locality, city, state, comp_pin = _extract_ola_address_parts(item.get("address_components"))
+    if (not city or not state) and formatted:
+        fb_city, fb_state = _extract_city_state_from_text(formatted)
+        city = city or fb_city
+        state = state or fb_state
     pincode = comp_pin or _extract_pincode(formatted)
 
     primary = locality or name
