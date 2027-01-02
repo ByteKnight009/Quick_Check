@@ -1,0 +1,135 @@
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
+from app.schemas.location import LocationSuggestion
+from app.services.geocoder import clear_geocoder_cache, reverse_geocode, search_locations
+
+
+@pytest.mark.asyncio
+async def test_search_locations_nominatim_pincode_and_label() -> None:
+    clear_geocoder_cache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params.get("postalcode") == "221005"
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "lat": "25.279712",
+                    "lon": "83.000745",
+                    "display_name": "Lanka, Varanasi, Uttar Pradesh, 221005, India",
+                    "address": {
+                        "suburb": "Lanka",
+                        "city": "Varanasi",
+                        "state": "Uttar Pradesh",
+                        "postcode": "221005",
+                    },
+                }
+            ],
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        results = await search_locations("221005", limit=5, client=client)
+
+    assert len(results) == 1
+    assert results[0].label == "Lanka, Varanasi (221005)"
+    assert results[0].pincode == "221005"
+    assert results[0].lat == 25.2797
+    assert results[0].lon == 83.0007
+
+
+@pytest.mark.asyncio
+async def test_search_locations_falls_back_to_photon_on_rate_limit() -> None:
+    clear_geocoder_cache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "nominatim" in str(request.url):
+            return httpx.Response(429, text="rate limited")
+        return httpx.Response(
+            200,
+            json={
+                "features": [
+                    {
+                        "geometry": {"coordinates": [77.6408, 12.9784]},
+                        "properties": {
+                            "name": "Indiranagar",
+                            "city": "Bengaluru",
+                            "state": "Karnataka",
+                            "postcode": "560038",
+                            "countrycode": "IN",
+                        },
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        results = await search_locations("Indiranagar", limit=5, client=client)
+
+    assert len(results) == 1
+    assert results[0].label == "Indiranagar, Bengaluru (560038)"
+    assert results[0].pincode == "560038"
+
+
+@pytest.mark.asyncio
+async def test_reverse_geocode_resolves_locality() -> None:
+    clear_geocoder_cache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "lat": "25.6127",
+                "lon": "85.1186",
+                "display_name": "Boring Road, Patna, Bihar, 800001, India",
+                "address": {
+                    "neighbourhood": "Boring Road",
+                    "city": "Patna",
+                    "state": "Bihar",
+                    "postcode": "800001",
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        loc = await reverse_geocode(25.6127, 85.1186, client=client)
+
+    assert loc is not None
+    assert loc.id == "gps"
+    assert loc.label == "Boring Road, Patna (800001)"
+    assert loc.pincode == "800001"
+
+
+def test_location_api_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    sample = LocationSuggestion(
+        id="custom-18.5204-73.8567",
+        label="Shivajinagar, Pune (411005)",
+        full_address="Shivajinagar, Pune, Maharashtra, 411005, India",
+        lat=18.5204,
+        lon=73.8567,
+        pincode="411005",
+        city="Pune",
+        state="Maharashtra",
+    )
+
+    async def fake_search(q: str, limit: int = 6):
+        return [sample]
+
+    async def fake_reverse(lat: float, lon: float):
+        return None
+
+    monkeypatch.setattr("app.api.routes.search_locations", fake_search)
+    monkeypatch.setattr("app.api.routes.reverse_geocode", fake_reverse)
+
+    settings = Settings(adapter_mode="mock", redis_url=None)
+    with TestClient(create_app(settings), base_url="http://127.0.0.1:8000") as client:
+        s_resp = client.get("/api/v1/locations/search", params={"q": "Pune"})
+        assert s_resp.status_code == 200
+        assert s_resp.json()["results"][0]["label"] == "Shivajinagar, Pune (411005)"
+
+        r_resp = client.get("/api/v1/locations/reverse", params={"lat": 18.5204, "lon": 73.8567})
+        assert r_resp.status_code == 200
+        assert r_resp.json()["label"] == "My GPS (18.5204, 73.8567)"
