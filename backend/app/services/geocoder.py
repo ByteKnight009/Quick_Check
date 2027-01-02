@@ -13,6 +13,7 @@ JsonFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
 _NOMINATIM_BASE = "https://nominatim.openstreetmap.org"
 _PHOTON_SEARCH = "https://photon.komoot.io/api/"
+_PHOTON_REVERSE = "https://photon.komoot.io/reverse"
 _USER_AGENT = "QuickCheckPriceAggregator/1.0 (+https://quick-check-one.vercel.app)"
 _INDIA_BBOX = "68.1,6.7,97.4,37.1"
 
@@ -297,13 +298,33 @@ async def search_locations(
     return results
 
 
+async def _fetch_photon_reverse(
+    fetcher: JsonFetcher,
+    lat: float,
+    lon: float,
+) -> LocationSuggestion | None:
+    payload = await fetcher(
+        _PHOTON_REVERSE,
+        {"lat": f"{lat:.4f}", "lon": f"{lon:.4f}", "lang": "en"},
+    )
+    features = payload.get("features") if isinstance(payload, dict) else None
+    if not isinstance(features, list):
+        return None
+    for feat in features:
+        if isinstance(feat, dict):
+            parsed = _parse_photon_feature(feat)
+            if parsed is not None:
+                return parsed
+    return None
+
+
 async def reverse_geocode(
     lat: float,
     lon: float,
     *,
     fetcher: JsonFetcher | None = None,
 ) -> LocationSuggestion | None:
-    """Resolve coordinates to an Indian locality label + pincode."""
+    """Resolve coordinates to an Indian locality label + pincode (Nominatim + Photon fallback)."""
     rlat = round(lat, 4)
     rlon = round(lon, 4)
     cache_key = f"{rlat:.4f},{rlon:.4f}"
@@ -313,6 +334,7 @@ async def reverse_geocode(
         return cached[1]
 
     fetch = fetcher or _default_fetch_json
+    suggestion: LocationSuggestion | None = None
     try:
         payload = await fetch(
             f"{_NOMINATIM_BASE}/reverse",
@@ -324,15 +346,19 @@ async def reverse_geocode(
                 "zoom": 16,
             },
         )
+        if isinstance(payload, dict) and not payload.get("error"):
+            suggestion = _parse_nominatim_item(payload)
     except (OSError, ValueError):
-        return None
+        suggestion = None
 
-    if not isinstance(payload, dict) or payload.get("error"):
-        return None
+    if suggestion is None:
+        try:
+            suggestion = await _fetch_photon_reverse(fetch, rlat, rlon)
+        except (OSError, ValueError):
+            suggestion = None
 
-    suggestion = _parse_nominatim_item(payload)
     if suggestion is not None:
         suggestion = suggestion.model_copy(update={"id": "gps", "lat": rlat, "lon": rlon})
-    _prune_cache(_reverse_cache)
-    _reverse_cache[cache_key] = (now, suggestion)
+        _prune_cache(_reverse_cache)
+        _reverse_cache[cache_key] = (now, suggestion)
     return suggestion
