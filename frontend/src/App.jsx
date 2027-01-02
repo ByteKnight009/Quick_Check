@@ -14,7 +14,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { compareProducts, fetchHealth } from "./api";
+import { compareProducts, fetchHealth, reverseLocation } from "./api";
 import {
   MIN_BRIDGE_VERSION,
   compareViaBridge,
@@ -25,6 +25,7 @@ import {
 import { getLocalCompare, setLocalCompare } from "./localCache";
 import BasketComparator from "./components/BasketComparator";
 import BridgeSetupBanner from "./components/BridgeSetupBanner";
+import LocationPicker from "./components/LocationPicker";
 import ProductGroupCard from "./components/ProductGroupCard";
 import { CITY_PRESETS, SAMPLE_QUERIES, getPlatformMeta } from "./constants";
 
@@ -37,8 +38,22 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("search"); // "search" | "basket"
 
   const [query, setQuery] = useState("Amul milk");
-  const [selectedCityId, setSelectedCityId] = useState(CITY_PRESETS[0].id);
-  const [customGps, setCustomGps] = useState(null);
+  const [savedLocations, setSavedLocations] = useState(() => {
+    try {
+      const raw = localStorage.getItem("quickcheck_saved_locations_v1");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [selectedCityId, setSelectedCityId] = useState(() => {
+    try {
+      return localStorage.getItem("quickcheck_active_location_id_v1") || CITY_PRESETS[0].id;
+    } catch {
+      return CITY_PRESETS[0].id;
+    }
+  });
   const [gpsStatus, setGpsStatus] = useState("");
 
   const [loading, setLoading] = useState(false);
@@ -53,11 +68,48 @@ export default function App() {
   const abortRef = useRef(null);
 
   const activeLocation = useMemo(() => {
-    if (selectedCityId === "gps" && customGps) {
-      return customGps;
+    return (
+      savedLocations.find((c) => c.id === selectedCityId) ||
+      CITY_PRESETS.find((c) => c.id === selectedCityId) ||
+      CITY_PRESETS[0]
+    );
+  }, [selectedCityId, savedLocations]);
+
+  function handleSelectLocation(loc) {
+    setSelectedCityId(loc.id);
+    try {
+      localStorage.setItem("quickcheck_active_location_id_v1", loc.id);
+    } catch {
+      // ignore storage errors
     }
-    return CITY_PRESETS.find((c) => c.id === selectedCityId) || CITY_PRESETS[0];
-  }, [selectedCityId, customGps]);
+  }
+
+  function handleSaveLocation(loc) {
+    setSavedLocations((prev) => {
+      const next = [loc, ...prev.filter((item) => item.id !== loc.id)].slice(0, 12);
+      try {
+        localStorage.setItem("quickcheck_saved_locations_v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  function handleDeleteLocation(locId) {
+    setSavedLocations((prev) => {
+      const next = prev.filter((item) => item.id !== locId);
+      try {
+        localStorage.setItem("quickcheck_saved_locations_v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    if (selectedCityId === locId) {
+      handleSelectLocation(CITY_PRESETS[0]);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -168,17 +220,34 @@ export default function App() {
     }
     setGpsStatus("Locating...");
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(4));
         const lon = Number(pos.coords.longitude.toFixed(4));
-        setCustomGps({
+        let gpsLoc = {
           id: "gps",
           label: `My GPS (${lat}, ${lon})`,
           lat,
           lon,
           pincode: null,
-        });
-        setSelectedCityId("gps");
+          isCustom: true,
+        };
+        try {
+          const rev = await reverseLocation(lat, lon);
+          if (rev?.label) {
+            gpsLoc = {
+              id: "gps",
+              label: rev.label,
+              lat,
+              lon,
+              pincode: rev.pincode || null,
+              isCustom: true,
+            };
+          }
+        } catch {
+          // keep coordinate fallback label
+        }
+        handleSaveLocation(gpsLoc);
+        handleSelectLocation(gpsLoc);
         setGpsStatus("");
       },
       (err) => {
@@ -308,21 +377,17 @@ export default function App() {
         {activeTab === "basket" && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <div className="relative w-64">
-                <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <select
-                  value={selectedCityId}
-                  onChange={(e) => setSelectedCityId(e.target.value)}
-                  className="w-full appearance-none rounded-xl border border-slate-700 bg-slate-950 py-2 pl-9 pr-8 text-sm text-slate-200 outline-none transition focus:border-emerald-500"
-                >
-                  {customGps && <option value="gps">{customGps.label}</option>}
-                  {CITY_PRESETS.map((city) => (
-                    <option key={city.id} value={city.id}>
-                      {city.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <LocationPicker
+                activeLocation={activeLocation}
+                savedLocations={savedLocations}
+                onSelectLocation={handleSelectLocation}
+                onSaveLocation={handleSaveLocation}
+                onDeleteLocation={handleDeleteLocation}
+                onUseGps={handleUseGps}
+                gpsBusy={gpsStatus === "Locating..."}
+                compact
+                className="w-72"
+              />
               <button
                 type="button"
                 onClick={handleUseGps}
@@ -400,21 +465,16 @@ export default function App() {
                 </div>
 
                 <div className="flex gap-2">
-                  <div className="relative flex-1 md:w-56">
-                    <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <select
-                      value={selectedCityId}
-                      onChange={(e) => setSelectedCityId(e.target.value)}
-                      className="w-full appearance-none rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-9 pr-8 text-sm text-slate-200 outline-none transition focus:border-emerald-500"
-                    >
-                      {customGps && <option value="gps">{customGps.label}</option>}
-                      {CITY_PRESETS.map((city) => (
-                        <option key={city.id} value={city.id}>
-                          {city.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <LocationPicker
+                    activeLocation={activeLocation}
+                    savedLocations={savedLocations}
+                    onSelectLocation={handleSelectLocation}
+                    onSaveLocation={handleSaveLocation}
+                    onDeleteLocation={handleDeleteLocation}
+                    onUseGps={handleUseGps}
+                    gpsBusy={gpsStatus === "Locating..."}
+                    className="flex-1 md:w-64"
+                  />
 
                   <button
                     type="button"
