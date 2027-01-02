@@ -199,13 +199,36 @@ function buildZeptoHeaders({ deviceId, sessionId }, store = null) {
   return headers;
 }
 
-async function resolveZeptoStore(lat, lon, ids) {
+function extractEtaText(obj) {
+  if (!obj) return null;
+  try {
+    const raw = typeof obj === "string" ? obj : JSON.stringify(obj).slice(0, 70000);
+    const numMatch = raw.match(/"(?:etaInMinutes|eta_in_minutes|deliveryTime|slaMin|minDeliveryTime)"\s*:\s*(\d{1,3})/i);
+    if (numMatch) {
+      const mins = Number(numMatch[1]);
+      if (mins > 0 && mins <= 180) return `${mins} mins`;
+    }
+    const strMatch = raw.match(/"(?:slaString|etaMessage|eta_identifier|deliveryEta|eta_text|eta)"\s*:\s*"([^"]{2,28})"/i);
+    if (strMatch && /min|hr|hour/i.test(strMatch[1])) {
+      return strMatch[1].trim();
+    }
+    const genericMatch = raw.match(/\b(\d{1,2}\s*(?:-\s*\d{1,2}\s*)?mins?)\b/i);
+    if (genericMatch) return genericMatch[1].toLowerCase();
+  } catch (_) {
+    // ignore
+  }
+  return null;
+}
+
+async function resolveZeptoStore(lat, lon, ids, { forceRefresh = false } = {}) {
   const bucket = `${Number(lat).toFixed(2)},${Number(lon).toFixed(2)}`;
   const cacheKey = `zeptoStore:${bucket}`;
-  const cachedWrap = await chrome.storage.local.get([cacheKey]);
-  const cached = cachedWrap[cacheKey];
-  if (cached && cached.expiresAt > Date.now() && cached.storeId) {
-    return cached;
+  if (!forceRefresh) {
+    const cachedWrap = await chrome.storage.local.get([cacheKey]);
+    const cached = cachedWrap[cacheKey];
+    if (cached && cached.expiresAt > Date.now() && cached.storeId) {
+      return cached;
+    }
   }
 
   const params = new URLSearchParams({
@@ -239,9 +262,17 @@ async function resolveZeptoStore(lat, lon, ids) {
     ? ssr.secondaryStoreIds.map((s) => String(s).trim()).filter(Boolean)
     : [];
 
+  const eta =
+    (typeof ssr.etaInMinutes === "number" && ssr.etaInMinutes > 0
+      ? `${ssr.etaInMinutes} mins`
+      : null) ||
+    extractEtaText(ssr) ||
+    extractEtaText(data);
+
   const store = {
     storeId: String(ssr.storeId).trim(),
     secondaryStoreIds,
+    eta,
     expiresAt: Date.now() + ZEPTO_STORE_TTL_MS,
   };
   await chrome.storage.local.set({ [cacheKey]: store });
@@ -304,10 +335,138 @@ function fetchZepto(query, lat, lon) {
   });
 }
 
-async function fetchInstamartOnce(query) {
+let lastSwiggyLocBucket = null;
+
+async function syncSwiggyLocationCookie(lat, lon, label = "") {
+  if (!chrome.cookies || lat == null || lon == null) return;
+  const rlat = Number(Number(lat).toFixed(4));
+  const rlon = Number(Number(lon).toFixed(4));
+  if (!Number.isFinite(rlat) || !Number.isFinite(rlon)) return;
+  const bucket = `${rlat.toFixed(3)},${rlon.toFixed(3)}`;
+  if (lastSwiggyLocBucket === bucket) return;
+
+  try {
+    const existingList = await chrome.cookies.getAll({
+      domain: "swiggy.com",
+      name: "userLocation",
+    });
+    const existing = existingList?.[0] || null;
+    let prev = {};
+    if (existing?.value) {
+      try {
+        prev = JSON.parse(decodeURIComponent(existing.value));
+      } catch (_) {
+        try {
+          prev = JSON.parse(existing.value);
+        } catch (_) {
+          prev = {};
+        }
+      }
+    }
+    const addr = label || prev.address || `${rlat}, ${rlon}`;
+    const nextVal = {
+      ...prev,
+      lat: rlat,
+      lng: rlon,
+      address: addr,
+      area: label || prev.area || "",
+      deliveryLocation: addr,
+      showUserDefaultAddressHint: false,
+    };
+    const domain = existing?.domain || ".swiggy.com";
+    await chrome.cookies.set({
+      url: "https://www.swiggy.com/",
+      name: "userLocation",
+      value: encodeURIComponent(JSON.stringify(nextVal)),
+      domain,
+      path: "/",
+      secure: true,
+      sameSite: "lax",
+    });
+    lastSwiggyLocBucket = bucket;
+  } catch (err) {
+    console.warn("[QuickCheck] Failed to sync Swiggy userLocation cookie:", err?.message || err);
+  }
+}
+
+async function resolveInstamartStore(lat, lon, label = "", { forceRefresh = false } = {}) {
+  if (lat == null || lon == null) return null;
+  await syncSwiggyLocationCookie(lat, lon, label);
+
+  const bucket = `${Number(lat).toFixed(2)},${Number(lon).toFixed(2)}`;
+  const cacheKey = `instamartStore:${bucket}`;
+  if (!forceRefresh) {
+    const cachedWrap = await chrome.storage.local.get([cacheKey]);
+    const cached = cachedWrap[cacheKey];
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached;
+    }
+  }
+
+  try {
+    const url = `https://www.swiggy.com/api/instamart/home?clientId=INSTAMART-APP&lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lon))}`;
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: { "Accept": "*/*" },
+      },
+      FETCH_TIMEOUT_MS,
+      "Instamart store lookup"
+    );
+    const data = await parseJsonOrWaf(resp, "Instamart store lookup", "swiggy.com/instamart");
+    const statusCode = data?.statusCode ?? data?.data?.statusCode;
+    if (statusCode === 429 || statusCode === 403) {
+      const err = new Error(`Instamart gate (statusCode ${statusCode})`);
+      err.statusCode = statusCode;
+      err.isWafGate = true;
+      throw err;
+    }
+    const raw = JSON.stringify(data || {}).slice(0, 70000);
+    const unserviceable =
+      /NON_SERVICEABLE|UNSERVICEABLE|not serviceable|not available at your location/i.test(raw);
+    const storeMatch = raw.match(/"(?:primaryStoreId|storeId)"\s*:\s*"?(\d{4,12})"?/);
+    const secMatch = raw.match(/"secondaryStoreId"\s*:\s*"?(\d{4,12})"?/);
+    const storeId = storeMatch ? storeMatch[1] : "";
+    const secondaryStoreId = secMatch ? secMatch[1] : "";
+    const eta = extractEtaText(data);
+    const info = {
+      serviceable: !unserviceable && Boolean(storeId || data?.data?.widgets?.length || data?.data?.cards?.length),
+      unserviceable,
+      storeId,
+      secondaryStoreId,
+      eta,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    };
+    if (info.storeId || info.unserviceable) {
+      await chrome.storage.local.set({ [cacheKey]: info });
+    }
+    return info;
+  } catch (err) {
+    if (err?.isWafGate) throw err;
+    return null;
+  }
+}
+
+async function fetchInstamartOnce(query, lat = null, lon = null, label = "") {
   const t0 = performance.now();
+  let storeId = "";
+  let secondaryStoreId = "";
+  if (lat != null && lon != null) {
+    await syncSwiggyLocationCookie(lat, lon, label);
+    try {
+      const cachedStore = await resolveInstamartStore(lat, lon, label);
+      if (cachedStore?.storeId) {
+        storeId = cachedStore.storeId;
+        secondaryStoreId = cachedStore.secondaryStoreId || "";
+      }
+    } catch (_) {
+      // fall back to cookie-based store resolution
+    }
+  }
   const url =
-    "https://www.swiggy.com/api/instamart/search/v2?offset=0&ageConsent=false&voiceSearchTrackingId=&storeId=&primaryStoreId=&secondaryStoreId=";
+    `https://www.swiggy.com/api/instamart/search/v2?offset=0&ageConsent=false&voiceSearchTrackingId=&storeId=${encodeURIComponent(storeId)}&primaryStoreId=${encodeURIComponent(storeId)}&secondaryStoreId=${encodeURIComponent(secondaryStoreId)}`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -343,20 +502,21 @@ async function fetchInstamartOnce(query) {
   return {
     platform: "instamart",
     payload,
+    store_id: storeId || undefined,
     latency_ms: Math.round(performance.now() - t0),
   };
 }
 
-function fetchInstamart(query) {
+function fetchInstamart(query, lat = null, lon = null, label = "") {
   let didBackoff = false;
   return withWafRetry("instamart", "https://www.swiggy.com/instamart", async () => {
     try {
-      return await fetchInstamartOnce(query);
+      return await fetchInstamartOnce(query, lat, lon, label);
     } catch (err) {
       if (!didBackoff && err?.statusCode === 429) {
         didBackoff = true;
         await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 400)));
-        return await fetchInstamartOnce(query);
+        return await fetchInstamartOnce(query, lat, lon, label);
       }
       throw err;
     }
@@ -497,8 +657,87 @@ async function fetchBigBasketViaOffscreen(query) {
   }
   throw new Error(res?.error || "Offscreen BigBasket fetch failed");
 }
-async function fetchBigBasket(query) {
+let lastBbLocBucket = null;
+
+async function getBigBasketActivePincode() {
+  if (!chrome.cookies) return null;
+  try {
+    const list = await chrome.cookies.getAll({ domain: "bigbasket.com", name: "_bb_pin_code" });
+    return list?.[0]?.value || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function syncBigBasketLocation(lat, lon, pincode = null, label = "") {
+  if (lat == null || lon == null) {
+    return { activePincode: await getBigBasketActivePincode() };
+  }
+  const rlat = Number(Number(lat).toFixed(4));
+  const rlon = Number(Number(lon).toFixed(4));
+  if (!Number.isFinite(rlat) || !Number.isFinite(rlon)) {
+    return { activePincode: await getBigBasketActivePincode() };
+  }
+  const pin = pincode && /^\d{6}$/.test(String(pincode)) ? String(pincode) : null;
+  const bucket = `${rlat.toFixed(3)},${rlon.toFixed(3)}|${pin || ""}`;
+  if (lastBbLocBucket === bucket) {
+    return { activePincode: await getBigBasketActivePincode() };
+  }
+
+  if (chrome.cookies) {
+    try {
+      await chrome.cookies.set({
+        url: "https://www.bigbasket.com/",
+        name: "_bb_lat_long",
+        value: btoa(`${rlat}|${rlon}`),
+        domain: ".bigbasket.com",
+        path: "/",
+        secure: true,
+        sameSite: "lax",
+      });
+      if (pin) {
+        await chrome.cookies.set({
+          url: "https://www.bigbasket.com/",
+          name: "_bb_pin_code",
+          value: pin,
+          domain: ".bigbasket.com",
+          path: "/",
+          secure: true,
+          sameSite: "lax",
+        });
+      }
+    } catch (err) {
+      console.warn("[QuickCheck] Failed to sync BigBasket cookies:", err?.message || err);
+    }
+  }
+
+  try {
+    const ready = await ensureOffscreenDocument();
+    if (ready) {
+      await withHardTimeout(
+        chrome.runtime.sendMessage({
+          target: "quickcheck-offscreen",
+          type: "BB_SET_LOCATION",
+          lat: rlat,
+          lon: rlon,
+          pincode: pin,
+          label,
+        }),
+        5500,
+        "BigBasket location sync"
+      );
+    }
+  } catch (_) {
+    // non-fatal; cookie sync already applied
+  }
+
+  lastBbLocBucket = bucket;
+  return { activePincode: await getBigBasketActivePincode() };
+}
+
+async function fetchBigBasket(query, lat = null, lon = null, pincode = null, label = "") {
   const t0 = performance.now();
+  await syncBigBasketLocation(lat, lon, pincode, label);
   // Try 0-tab hidden offscreen iframe first
   try {
     const payload = await fetchBigBasketViaOffscreen(query);
@@ -554,14 +793,125 @@ async function fetchBigBasket(query) {
     }
   }
 }
-async function runBridgeCompare({ query, lat, lon, pincode, limit = 30, apiBase }) {
+async function checkBlinkitLocation(lat, lon) {
+  const res = await fetchBlinkit("milk", lat, lon);
+  const raw = JSON.stringify(res.payload || {}).slice(0, 80000);
+  const unserviceable =
+    res.payload?.is_success === false ||
+    /not serviceable|not available in your area|coming soon to your|currently unavailable at this location/i.test(raw);
+  const hasProducts =
+    /"product_id"|"merchant_id"|product_card/i.test(raw) ||
+    (Array.isArray(res.payload?.response?.snippets) && res.payload.response.snippets.length > 0);
+  const eta = extractEtaText(res.payload);
+  if (unserviceable && !hasProducts) {
+    return { status: "unserviceable", eta: null, detail: "Outside Blinkit delivery area" };
+  }
+  if (hasProducts) {
+    return { status: "serviceable", eta, detail: eta ? `Delivering in ${eta}` : "Deliverable" };
+  }
+  return { status: "unserviceable", eta: null, detail: "No Blinkit store found nearby" };
+}
+
+async function checkZeptoLocation(lat, lon) {
+  try {
+    const store = await withWafRetry("zepto", "https://www.zepto.com/", async () => {
+      const ids = await getZeptoIds();
+      return await resolveZeptoStore(lat, lon, ids, { forceRefresh: true });
+    });
+    return {
+      status: "serviceable",
+      eta: store.eta || null,
+      detail: store.eta ? `Delivering in ${store.eta}` : "Deliverable",
+    };
+  } catch (err) {
+    const msg = err?.message || String(err);
+    if (/unserviceable/i.test(msg)) {
+      return { status: "unserviceable", eta: null, detail: "Outside Zepto delivery area" };
+    }
+    throw err;
+  }
+}
+
+async function checkInstamartLocation(lat, lon, label) {
+  const store = await withWafRetry("instamart", "https://www.swiggy.com/instamart", async () => {
+    return await resolveInstamartStore(lat, lon, label, { forceRefresh: true });
+  });
+  if (store?.unserviceable) {
+    return { status: "unserviceable", eta: null, detail: "Outside Instamart delivery area" };
+  }
+  if (store?.serviceable) {
+    return {
+      status: "serviceable",
+      eta: store.eta || null,
+      detail: store.eta ? `Delivering in ${store.eta}` : "Deliverable",
+    };
+  }
+  const probe = await fetchInstamart("milk", lat, lon, label);
+  const raw = JSON.stringify(probe.payload || {}).slice(0, 80000);
+  if (/NON_SERVICEABLE|UNSERVICEABLE|not serviceable/i.test(raw)) {
+    return { status: "unserviceable", eta: null, detail: "Outside Instamart delivery area" };
+  }
+  const hasItems = /"displayName"|"product_id"|"variations"/i.test(raw);
+  const eta = extractEtaText(probe.payload);
+  return hasItems
+    ? { status: "serviceable", eta, detail: eta ? `Delivering in ${eta}` : "Deliverable" }
+    : { status: "unserviceable", eta: null, detail: "No Instamart store found nearby" };
+}
+
+async function checkBigBasketLocation(lat, lon, pincode, label) {
+  const syncInfo = await syncBigBasketLocation(lat, lon, pincode, label);
+  const res = await fetchBigBasket("milk", lat, lon, pincode, label);
+  const tabs = Array.isArray(res.payload?.tabs) ? res.payload.tabs : [];
+  const firstProds = tabs?.[0]?.product_info?.products || res.payload?.products || [];
+  const count = Array.isArray(firstProds) ? firstProds.length : 0;
+  const eta = extractEtaText(res.payload);
+  const activePin = syncInfo?.activePincode || (await getBigBasketActivePincode());
+  if (count > 0) {
+    const pinNote =
+      activePin && pincode && activePin !== String(pincode)
+        ? `Hub PIN ${activePin}`
+        : eta
+          ? `Delivering in ${eta}`
+          : "Deliverable";
+    return { status: "serviceable", eta, detail: pinNote };
+  }
+  return { status: "unserviceable", eta: null, detail: "Outside BigBasket delivery area" };
+}
+
+async function runLocationCheck({ lat, lon, pincode = null, label = "" }) {
+  const checks = [
+    { platform: "blinkit", fn: () => checkBlinkitLocation(lat, lon) },
+    { platform: "zepto", fn: () => checkZeptoLocation(lat, lon) },
+    { platform: "instamart", fn: () => checkInstamartLocation(lat, lon, label) },
+    { platform: "bigbasket", fn: () => checkBigBasketLocation(lat, lon, pincode, label) },
+  ];
+  const settled = await Promise.allSettled(
+    checks.map((c) => withHardTimeout(c.fn(), 14000, `${c.platform} location check`))
+  );
+  const results = {};
+  settled.forEach((outcome, idx) => {
+    const plat = checks[idx].platform;
+    if (outcome.status === "fulfilled") {
+      results[plat] = outcome.value;
+    } else {
+      results[plat] = {
+        status: "error",
+        eta: null,
+        detail: outcome.reason?.message || String(outcome.reason),
+      };
+    }
+  });
+  return { results };
+}
+
+async function runBridgeCompare({ query, lat, lon, pincode, label = "", limit = 30, apiBase }) {
   const limitPerPlatform = Math.max(1, Math.min(Number(limit) || 30, 50));
   const base = (apiBase || DEFAULT_API_BASE).replace(/\/+$/, "");
   const tasks = [
     { platform: "blinkit", fn: () => fetchBlinkit(query, lat, lon) },
     { platform: "zepto", fn: () => fetchZepto(query, lat, lon) },
-    { platform: "instamart", fn: () => fetchInstamart(query) },
-    { platform: "bigbasket", fn: () => fetchBigBasket(query) },
+    { platform: "instamart", fn: () => fetchInstamart(query, lat, lon, label) },
+    { platform: "bigbasket", fn: () => fetchBigBasket(query, lat, lon, pincode, label) },
   ];
 
   const settled = await Promise.allSettled(tasks.map((t) => withHardTimeout(t.fn(), PLATFORM_TASK_TIMEOUT_MS, t.platform)));
@@ -613,6 +963,12 @@ async function runBridgeCompare({ query, lat, lon, pincode, limit = 30, apiBase 
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "QUICKCHECK_CHECK_LOCATION") {
+    runLocationCheck(message.payload || {})
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   if (message?.type !== "QUICKCHECK_COMPARE") {
     return false;
   }
@@ -626,6 +982,12 @@ chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) =>
   if (message?.type === "QUICKCHECK_PING") {
     sendResponse({ ok: true, version: chrome.runtime.getManifest().version });
     return false;
+  }
+  if (message?.type === "QUICKCHECK_CHECK_LOCATION") {
+    runLocationCheck(message.payload || {})
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
   }
   if (message?.type !== "QUICKCHECK_COMPARE") {
     return false;
