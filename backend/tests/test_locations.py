@@ -1,4 +1,5 @@
-import httpx
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,27 +13,24 @@ from app.services.geocoder import clear_geocoder_cache, reverse_geocode, search_
 async def test_search_locations_nominatim_pincode_and_label() -> None:
     clear_geocoder_cache()
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.params.get("postalcode") == "221005"
-        return httpx.Response(
-            200,
-            json=[
-                {
-                    "lat": "25.279712",
-                    "lon": "83.000745",
-                    "display_name": "Lanka, Varanasi, Uttar Pradesh, 221005, India",
-                    "address": {
-                        "suburb": "Lanka",
-                        "city": "Varanasi",
-                        "state": "Uttar Pradesh",
-                        "postcode": "221005",
-                    },
-                }
-            ],
-        )
+    async def fake_fetch(url: str, params: dict[str, Any]) -> Any:
+        assert "nominatim" in url
+        assert params.get("postalcode") == "221005"
+        return [
+            {
+                "lat": "25.279712",
+                "lon": "83.000745",
+                "display_name": "Lanka, Varanasi, Uttar Pradesh, 221005, India",
+                "address": {
+                    "suburb": "Lanka",
+                    "city": "Varanasi",
+                    "state": "Uttar Pradesh",
+                    "postcode": "221005",
+                },
+            }
+        ]
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        results = await search_locations("221005", limit=5, client=client)
+    results = await search_locations("221005", limit=5, fetcher=fake_fetch)
 
     assert len(results) == 1
     assert results[0].label == "Lanka, Varanasi (221005)"
@@ -45,29 +43,25 @@ async def test_search_locations_nominatim_pincode_and_label() -> None:
 async def test_search_locations_falls_back_to_photon_on_rate_limit() -> None:
     clear_geocoder_cache()
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if "nominatim" in str(request.url):
-            return httpx.Response(429, text="rate limited")
-        return httpx.Response(
-            200,
-            json={
-                "features": [
-                    {
-                        "geometry": {"coordinates": [77.6408, 12.9784]},
-                        "properties": {
-                            "name": "Indiranagar",
-                            "city": "Bengaluru",
-                            "state": "Karnataka",
-                            "postcode": "560038",
-                            "countrycode": "IN",
-                        },
-                    }
-                ]
-            },
-        )
+    async def fake_fetch(url: str, params: dict[str, Any]) -> Any:
+        if "nominatim" in url:
+            raise OSError("429 rate limited")
+        return {
+            "features": [
+                {
+                    "geometry": {"coordinates": [77.6408, 12.9784]},
+                    "properties": {
+                        "name": "Indiranagar",
+                        "city": "Bengaluru",
+                        "state": "Karnataka",
+                        "postcode": "560038",
+                        "countrycode": "IN",
+                    },
+                }
+            ]
+        }
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        results = await search_locations("Indiranagar", limit=5, client=client)
+    results = await search_locations("Indiranagar", limit=5, fetcher=fake_fetch)
 
     assert len(results) == 1
     assert results[0].label == "Indiranagar, Bengaluru (560038)"
@@ -78,24 +72,21 @@ async def test_search_locations_falls_back_to_photon_on_rate_limit() -> None:
 async def test_reverse_geocode_resolves_locality() -> None:
     clear_geocoder_cache()
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "lat": "25.6127",
-                "lon": "85.1186",
-                "display_name": "Boring Road, Patna, Bihar, 800001, India",
-                "address": {
-                    "neighbourhood": "Boring Road",
-                    "city": "Patna",
-                    "state": "Bihar",
-                    "postcode": "800001",
-                },
+    async def fake_fetch(url: str, params: dict[str, Any]) -> Any:
+        assert "reverse" in url
+        return {
+            "lat": "25.6127",
+            "lon": "85.1186",
+            "display_name": "Boring Road, Patna, Bihar, 800001, India",
+            "address": {
+                "neighbourhood": "Boring Road",
+                "city": "Patna",
+                "state": "Bihar",
+                "postcode": "800001",
             },
-        )
+        }
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        loc = await reverse_geocode(25.6127, 85.1186, client=client)
+    loc = await reverse_geocode(25.6127, 85.1186, fetcher=fake_fetch)
 
     assert loc is not None
     assert loc.id == "gps"
