@@ -82,3 +82,15 @@ export async function compareBasket(
   });
   return parseJsonOrThrow(resp);
 }
+
+export async function searchLocations(query, signal) {
+  const params = new URLSearchParams({ q: query.trim(), limit: "6" });
+  const resp = await fetch(`${API_BASE}/locations/search?${params.toString()}`, { signal });
+  return parseJsonOrThrow(resp);
+}
+
+export async function reverseLocation(lat, lon, signal) {
+  const params = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+  const resp = await fetch(`${API_BASE}/locations/reverse?${params.toString()}`, { signal });
+  return parseJsonOrThrow(resp);
+}
