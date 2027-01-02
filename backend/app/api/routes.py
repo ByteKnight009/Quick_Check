@@ -8,9 +8,11 @@ from app.core.cache import CacheService
 from app.core.config import Settings
 from app.schemas.basket import BasketRequest, BasketResponse
 from app.schemas.ingest import IngestCompareRequest
+from app.schemas.location import LocationSearchResponse, LocationSuggestion
 from app.schemas.product import CompareResponse, LocationContext, Platform
 from app.services.aggregator import PriceAggregator
 from app.services.basket import compare_basket
+from app.services.geocoder import reverse_geocode, search_locations
 from app.services.ingest import cache_ingested_results, ingest_raw_payloads
 
 router = APIRouter()
@@ -168,3 +170,32 @@ async def ingest_browser_payloads(
     if not os.getenv("VERCEL"):
         await cache_ingested_results(response, cache=cache, settings=settings)
     return response
+
+
+@router.get("/locations/search", response_model=LocationSearchResponse, tags=["locations"])
+async def search_indian_locations(
+    q: Annotated[str, Query(min_length=2, max_length=120, description="Area, city, or 6-digit pincode")],
+    limit: Annotated[int, Query(ge=1, le=10)] = 6,
+) -> LocationSearchResponse:
+    results = await search_locations(q, limit=limit)
+    return LocationSearchResponse(query=q.strip(), results=results)
+
+
+@router.get("/locations/reverse", response_model=LocationSuggestion, tags=["locations"])
+async def reverse_indian_location(
+    lat: Annotated[float, Query(ge=-90.0, le=90.0)],
+    lon: Annotated[float, Query(ge=-180.0, le=180.0)],
+) -> LocationSuggestion:
+    suggestion = await reverse_geocode(lat, lon)
+    if suggestion is not None:
+        return suggestion
+    rlat = round(lat, 4)
+    rlon = round(lon, 4)
+    fallback_label = f"My GPS ({rlat}, {rlon})"
+    return LocationSuggestion(
+        id="gps",
+        label=fallback_label,
+        full_address=fallback_label,
+        lat=rlat,
+        lon=rlon,
+    )
