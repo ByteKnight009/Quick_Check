@@ -318,7 +318,7 @@ export default function LocationPicker({
   function handleConfirmPinnedLocation() {
     const baseLabel = resolved.label || `Pinned (${pinCoords.lat}, ${pinCoords.lon})`;
     const nick = customNickname.trim();
-    const finalLabel = nick ? `${nick} ? ${baseLabel}` : baseLabel;
+    const finalLabel = nick ? `${nick} \u2014 ${baseLabel}` : baseLabel;
 
     const loc = {
       id: `custom-${pinCoords.lat.toFixed(4)}-${pinCoords.lon.toFixed(4)}`,
@@ -363,7 +363,7 @@ export default function LocationPicker({
             </div>
 
             {/* Modal Body: 2-column layout on desktop */}
-            <div className="grid flex-1 overflow-y-auto lg:grid-cols-12">
+            <div className="grid flex-1 overflow-y-auto [color-scheme:dark] lg:grid-cols-12">
               {/* Left Column: Search + Interactive Map + Address Confirmation */}
               <div className="flex flex-col border-b border-slate-800 p-4 lg:col-span-7 lg:border-b-0 lg:border-r">
                 {/* Search Bar + GPS */}
@@ -397,7 +397,7 @@ export default function LocationPicker({
 
                     {/* Floating Search Results Dropdown */}
                     {searchText.trim().length >= 2 && (results.length > 0 || searchErr || !searching) && (
-                      <div className="absolute left-0 right-0 top-full z-[1000] mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl">
+                      <div className="absolute left-0 right-0 top-full z-[1000] mt-1.5 max-h-56 overflow-y-auto [color-scheme:dark] rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl">
                         {searchErr ? (
                           <p className="px-2.5 py-2 text-xs text-rose-300">{searchErr}</p>
                         ) : results.length > 0 ? (
@@ -552,7 +552,7 @@ export default function LocationPicker({
                       <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                         Saved Addresses
                       </div>
-                      <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                      <div className="max-h-48 space-y-1.5 overflow-y-auto [color-scheme:dark] pr-1">
                         {savedLocations.map((loc) => {
                           const isSelected = activeLocation.id === loc.id;
                           return (
@@ -589,7 +589,7 @@ export default function LocationPicker({
                                 )}
                                 <p className="mt-0.5 font-mono text-[10px] text-slate-500">
                                   {loc.lat}, {loc.lon}
-                                  {loc.pincode ? ` ? ${loc.pincode}` : ""}
+                                  {loc.pincode ? ` \u00B7 ${loc.pincode}` : ""}
                                 </p>
                               </button>
                               <button
