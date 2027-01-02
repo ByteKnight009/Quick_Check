@@ -46,6 +46,27 @@
           );
         }
       );
+      return;
+    }
+
+    if (msg.type === "QUICKCHECK_CHECK_LOCATION") {
+      chrome.runtime.sendMessage(
+        { type: "QUICKCHECK_CHECK_LOCATION", payload: msg.payload },
+        (resp) => {
+          const runtimeErr = chrome.runtime.lastError?.message;
+          window.postMessage(
+            {
+              source: BRIDGE_SOURCE,
+              type: "QUICKCHECK_CHECK_LOCATION_RESULT",
+              requestId: msg.requestId,
+              ok: !runtimeErr && Boolean(resp?.ok),
+              results: resp?.results ?? null,
+              error: runtimeErr || resp?.error || null,
+            },
+            window.location.origin
+          );
+        }
+      );
     }
   });
 })();
