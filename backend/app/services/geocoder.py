@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -7,10 +8,15 @@ from typing import Any
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from dotenv import load_dotenv
+
 from app.schemas.location import LocationSuggestion
+
+load_dotenv(override=False)
 
 JsonFetcher = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
+_OLA_PLACES_BASE = "https://api.olamaps.io/places/v1"
 _NOMINATIM_BASE = "https://nominatim.openstreetmap.org"
 _PHOTON_SEARCH = "https://photon.komoot.io/api/"
 _PHOTON_REVERSE = "https://photon.komoot.io/reverse"
@@ -29,6 +35,15 @@ _reverse_cache: dict[str, tuple[float, LocationSuggestion | None]] = {}
 def clear_geocoder_cache() -> None:
     _search_cache.clear()
     _reverse_cache.clear()
+
+
+def _get_ola_api_key(explicit: str | None = None) -> str | None:
+    if explicit is not None:
+        cleaned = explicit.strip()
+        return cleaned or None
+    val = os.getenv("OLA_MAPS_API_KEY") or os.getenv("VITE_OLA_MAPS_API_KEY") or ""
+    cleaned = val.strip()
+    return cleaned or None
 
 
 def _fetch_json_sync(url: str, params: dict[str, Any]) -> Any:
@@ -88,6 +103,108 @@ def _format_short_label(
         return ", ".join(parts)
     short = ", ".join(seg.strip() for seg in fallback.split(",")[:2] if seg.strip())
     return short or fallback.strip()
+
+
+def _extract_ola_address_parts(
+    components: Any,
+) -> tuple[str | None, str | None, str | None, str | None]:
+    locality: str | None = None
+    city: str | None = None
+    state: str | None = None
+    pincode: str | None = None
+    if not isinstance(components, list):
+        return locality, city, state, pincode
+
+    for comp in components:
+        if not isinstance(comp, dict):
+            continue
+        types = comp.get("types")
+        if not isinstance(types, list):
+            continue
+        name = str(comp.get("long_name") or comp.get("short_name") or "").strip()
+        if not name:
+            continue
+        tset = {str(t).lower() for t in types}
+        if not pincode and "postal_code" in tset:
+            pincode = _extract_pincode(name)
+        elif not locality and (
+            tset & {"sublocality_level_1", "sublocality", "neighborhood", "neighbourhood", "route"}
+        ):
+            locality = name
+        elif not city and (tset & {"locality", "administrative_area_level_2"}):
+            city = name
+        elif not state and "administrative_area_level_1" in tset:
+            state = name
+    return locality, city, state, pincode
+
+
+def _parse_ola_prediction(item: dict[str, Any]) -> LocationSuggestion | None:
+    geom = item.get("geometry") if isinstance(item.get("geometry"), dict) else {}
+    loc = geom.get("location") if isinstance(geom.get("location"), dict) else {}
+    try:
+        lat = round(float(loc["lat"]), 4)
+        lon = round(float(loc["lng"]), 4)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    description = str(item.get("description") or "").strip()
+    sf = (
+        item.get("structured_formatting")
+        if isinstance(item.get("structured_formatting"), dict)
+        else {}
+    )
+    main_text = str(sf.get("main_text") or "").strip() or None
+    secondary_text = str(sf.get("secondary_text") or "").strip()
+    sec_parts = [p.strip() for p in secondary_text.split(",") if p.strip()]
+    city = sec_parts[0] if sec_parts else None
+    state = sec_parts[1] if len(sec_parts) > 1 else None
+    pincode = _extract_pincode(description, secondary_text)
+
+    label = _format_short_label(main_text, city, state, description or f"{lat}, {lon}")
+    if pincode and pincode not in label and len(label) < 34:
+        label = f"{label} ({pincode})"
+
+    return LocationSuggestion(
+        id=f"custom-{lat:.4f}-{lon:.4f}",
+        label=label,
+        full_address=description or label,
+        lat=lat,
+        lon=lon,
+        pincode=pincode,
+        city=city,
+        state=state,
+    )
+
+
+def _parse_ola_geocode_item(item: dict[str, Any]) -> LocationSuggestion | None:
+    geom = item.get("geometry") if isinstance(item.get("geometry"), dict) else {}
+    loc = geom.get("location") if isinstance(geom.get("location"), dict) else {}
+    try:
+        lat = round(float(loc["lat"]), 4)
+        lon = round(float(loc["lng"]), 4)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    formatted = str(item.get("formatted_address") or "").strip()
+    name = str(item.get("name") or "").strip() or None
+    locality, city, state, comp_pin = _extract_ola_address_parts(item.get("address_components"))
+    pincode = comp_pin or _extract_pincode(formatted)
+
+    primary = locality or name
+    label = _format_short_label(primary, city, state, formatted or f"{lat}, {lon}")
+    if pincode and pincode not in label and len(label) < 34:
+        label = f"{label} ({pincode})"
+
+    return LocationSuggestion(
+        id=f"custom-{lat:.4f}-{lon:.4f}",
+        label=label,
+        full_address=formatted or label,
+        lat=lat,
+        lon=lon,
+        pincode=pincode,
+        city=city,
+        state=state,
+    )
 
 
 def _parse_nominatim_item(item: dict[str, Any]) -> LocationSuggestion | None:
@@ -201,6 +318,64 @@ def _prune_cache(cache: dict[str, Any]) -> None:
         cache.pop(oldest_key, None)
 
 
+async def _fetch_ola_search(
+    fetcher: JsonFetcher,
+    query: str,
+    limit: int,
+    api_key: str,
+) -> list[LocationSuggestion]:
+    if _PURE_PINCODE_RE.match(query):
+        payload = await fetcher(
+            f"{_OLA_PLACES_BASE}/geocode",
+            {"address": f"{query}, India", "api_key": api_key},
+        )
+        raw_list = payload.get("geocodingResults") if isinstance(payload, dict) else None
+        if isinstance(raw_list, list):
+            parsed = [
+                item
+                for raw in raw_list
+                if isinstance(raw, dict) and (item := _parse_ola_geocode_item(raw))
+            ]
+            if parsed:
+                return _dedupe_suggestions(parsed, limit)
+
+    payload = await fetcher(
+        f"{_OLA_PLACES_BASE}/autocomplete",
+        {"input": query, "api_key": api_key},
+    )
+    predictions = payload.get("predictions") if isinstance(payload, dict) else None
+    if not isinstance(predictions, list):
+        return []
+
+    parsed = [
+        item
+        for raw in predictions
+        if isinstance(raw, dict) and (item := _parse_ola_prediction(raw))
+    ]
+    return _dedupe_suggestions(parsed, limit)
+
+
+async def _fetch_ola_reverse(
+    fetcher: JsonFetcher,
+    lat: float,
+    lon: float,
+    api_key: str,
+) -> LocationSuggestion | None:
+    payload = await fetcher(
+        f"{_OLA_PLACES_BASE}/reverse-geocode",
+        {"latlng": f"{lat:.4f},{lon:.4f}", "api_key": api_key},
+    )
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return None
+    for raw in results:
+        if isinstance(raw, dict):
+            parsed = _parse_ola_geocode_item(raw)
+            if parsed is not None:
+                return parsed
+    return None
+
+
 async def _fetch_nominatim_search(
     fetcher: JsonFetcher,
     query: str,
@@ -227,7 +402,6 @@ async def _fetch_nominatim_search(
     if parsed or not _PURE_PINCODE_RE.match(query):
         return _dedupe_suggestions(parsed, limit)
 
-    # Fallback if Nominatim postalcode index missed a valid Indian PIN
     params.pop("postalcode", None)
     params["q"] = f"{query}, India"
     payload2 = await fetcher(f"{_NOMINATIM_BASE}/search", params)
@@ -264,42 +438,6 @@ async def _fetch_photon_search(
     return _dedupe_suggestions(parsed, limit)
 
 
-async def search_locations(
-    query: str,
-    *,
-    limit: int = 6,
-    fetcher: JsonFetcher | None = None,
-) -> list[LocationSuggestion]:
-    """Search Indian localities, cities, landmarks, or 6-digit pincodes."""
-    cleaned = " ".join(query.strip().split())
-    if len(cleaned) < 2:
-        return []
-
-    cache_key = f"{cleaned.lower()}|{limit}"
-    now = time.monotonic()
-    cached = _search_cache.get(cache_key)
-    if cached and (now - cached[0]) < _CACHE_TTL_SEC:
-        return cached[1]
-
-    fetch = fetcher or _default_fetch_json
-    results: list[LocationSuggestion] = []
-    try:
-        results = await _fetch_nominatim_search(fetch, cleaned, limit)
-    except (OSError, ValueError):
-        results = []
-
-    if not results:
-        try:
-            results = await _fetch_photon_search(fetch, cleaned, limit)
-        except (OSError, ValueError):
-            results = []
-
-    if results:
-        _prune_cache(_search_cache)
-        _search_cache[cache_key] = (now, results)
-    return results
-
-
 async def _fetch_photon_reverse(
     fetcher: JsonFetcher,
     lat: float,
@@ -320,16 +458,66 @@ async def _fetch_photon_reverse(
     return None
 
 
+async def search_locations(
+    query: str,
+    *,
+    limit: int = 6,
+    fetcher: JsonFetcher | None = None,
+    ola_api_key: str | None = None,
+) -> list[LocationSuggestion]:
+    """Search Indian localities, cities, landmarks, or 6-digit pincodes."""
+    cleaned = " ".join(query.strip().split())
+    if len(cleaned) < 2:
+        return []
+
+    api_key = _get_ola_api_key(ola_api_key)
+    provider_tag = "ola" if api_key else "osm"
+    cache_key = f"{provider_tag}|{cleaned.lower()}|{limit}"
+    now = time.monotonic()
+    cached = _search_cache.get(cache_key)
+    if cached and (now - cached[0]) < _CACHE_TTL_SEC:
+        return cached[1]
+
+    fetch = fetcher or _default_fetch_json
+    results: list[LocationSuggestion] = []
+
+    if api_key:
+        try:
+            results = await _fetch_ola_search(fetch, cleaned, limit, api_key)
+        except (OSError, ValueError):
+            results = []
+
+    if not results:
+        try:
+            results = await _fetch_nominatim_search(fetch, cleaned, limit)
+        except (OSError, ValueError):
+            results = []
+
+    if not results:
+        try:
+            results = await _fetch_photon_search(fetch, cleaned, limit)
+        except (OSError, ValueError):
+            results = []
+
+    if results:
+        _prune_cache(_search_cache)
+        _search_cache[cache_key] = (now, results)
+    return results
+
+
 async def reverse_geocode(
     lat: float,
     lon: float,
     *,
     fetcher: JsonFetcher | None = None,
+    ola_api_key: str | None = None,
 ) -> LocationSuggestion | None:
-    """Resolve coordinates to an Indian locality label + pincode (Nominatim + Photon fallback)."""
+    """Resolve coordinates to an Indian locality label + pincode (Ola Maps -> Nominatim -> Photon)."""
     rlat = round(lat, 4)
     rlon = round(lon, 4)
-    cache_key = f"{rlat:.4f},{rlon:.4f}"
+    api_key = _get_ola_api_key(ola_api_key)
+    provider_tag = "ola" if api_key else "osm"
+    cache_key = f"{provider_tag}|{rlat:.4f},{rlon:.4f}"
     now = time.monotonic()
     cached = _reverse_cache.get(cache_key)
     if cached and (now - cached[0]) < _CACHE_TTL_SEC:
@@ -337,21 +525,29 @@ async def reverse_geocode(
 
     fetch = fetcher or _default_fetch_json
     suggestion: LocationSuggestion | None = None
-    try:
-        payload = await fetch(
-            f"{_NOMINATIM_BASE}/reverse",
-            {
-                "format": "jsonv2",
-                "lat": f"{rlat:.4f}",
-                "lon": f"{rlon:.4f}",
-                "addressdetails": 1,
-                "zoom": 16,
-            },
-        )
-        if isinstance(payload, dict) and not payload.get("error"):
-            suggestion = _parse_nominatim_item(payload)
-    except (OSError, ValueError):
-        suggestion = None
+
+    if api_key:
+        try:
+            suggestion = await _fetch_ola_reverse(fetch, rlat, rlon, api_key)
+        except (OSError, ValueError):
+            suggestion = None
+
+    if suggestion is None:
+        try:
+            payload = await fetch(
+                f"{_NOMINATIM_BASE}/reverse",
+                {
+                    "format": "jsonv2",
+                    "lat": f"{rlat:.4f}",
+                    "lon": f"{rlon:.4f}",
+                    "addressdetails": 1,
+                    "zoom": 16,
+                },
+            )
+            if isinstance(payload, dict) and not payload.get("error"):
+                suggestion = _parse_nominatim_item(payload)
+        except (OSError, ValueError):
+            suggestion = None
 
     if suggestion is None:
         try:
