@@ -1,6 +1,6 @@
-from app.services.normalizer import parse_quantity
 from app.schemas.product import Platform, ProductListing
 from app.services.matcher import group_listings
+from app.services.normalizer import parse_quantity
 
 
 def _item(
