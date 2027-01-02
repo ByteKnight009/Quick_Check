@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "QuickCheck Live Bridge",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Zero-proxy live grocery price bridge for Blinkit, Zepto, Instamart, and BigBasket.",
   "permissions": [
     "storage",
     "declarativeNetRequestWithHostAccess",
     "scripting",
-    "offscreen"
+    "offscreen",
+    "cookies"
   ],
   "host_permissions": [
     "https://blinkit.com/*",
