@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Home,
+  Layers,
   LocateFixed,
   MapPin,
   Navigation,
@@ -22,6 +23,43 @@ import { checkLocationViaBridge } from "../bridge";
 import { CITY_PRESETS, getPlatformMeta } from "../constants";
 
 const CHECK_PLATFORMS = ["blinkit", "zepto", "instamart", "bigbasket"];
+
+function buildTileLayerGroup(style) {
+  if (style === "satellite") {
+    return L.layerGroup([
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        {
+          attribution: "Imagery &copy; Esri",
+          maxZoom: 20,
+          maxNativeZoom: 19,
+        },
+      ),
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 20,
+          maxNativeZoom: 19,
+          opacity: 0.9,
+        },
+      ),
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 20,
+          maxNativeZoom: 19,
+        },
+      ),
+    ]);
+  }
+  return L.layerGroup([
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap",
+      maxZoom: 20,
+      maxNativeZoom: 19,
+    }),
+  ]);
+}
 
 const ADDRESS_TAGS = [
   { id: "Home", label: "Home", Icon: Home },
@@ -61,6 +99,13 @@ export default function LocationPicker({
     pincode: activeLocation.pincode || null,
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [mapStyle, setMapStyle] = useState(() => {
+    try {
+      return localStorage.getItem("quickcheck_map_style_v1") || "satellite";
+    } catch {
+      return "satellite";
+    }
+  });
   const [resolvingPin, setResolvingPin] = useState(false);
   const [modalGpsBusy, setModalGpsBusy] = useState(false);
   const [modalGpsErr, setModalGpsErr] = useState("");
@@ -81,6 +126,7 @@ export default function LocationPicker({
 
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
+  const tileLayerRef = useRef(null);
   const searchInputRef = useRef(null);
   const skipNextReverseRef = useRef(false);
   const reverseAbortRef = useRef(null);
@@ -125,14 +171,10 @@ export default function LocationPicker({
 
     const map = L.map(mapContainerRef.current, {
       center: [activeLocation.lat, activeLocation.lon],
-      zoom: 16,
+      zoom: 17,
+      maxZoom: 20,
       zoomControl: true,
     });
-
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap",
-      maxZoom: 19,
-    }).addTo(map);
 
     mapInstanceRef.current = map;
 
@@ -197,10 +239,25 @@ export default function LocationPicker({
       clearTimeout(invalidateTimer);
       if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
       if (reverseAbortRef.current) reverseAbortRef.current.abort();
+      if (tileLayerRef.current) {
+        tileLayerRef.current.remove();
+        tileLayerRef.current = null;
+      }
       map.remove();
       mapInstanceRef.current = null;
     };
   }, [open, activeLocation.lat, activeLocation.lon]);
+
+  // Swap Street / Hybrid Satellite tile layers without resetting pan or zoom
+  useEffect(() => {
+    if (!open || !mapInstanceRef.current) return;
+    if (tileLayerRef.current) {
+      tileLayerRef.current.remove();
+    }
+    const group = buildTileLayerGroup(mapStyle);
+    group.addTo(mapInstanceRef.current);
+    tileLayerRef.current = group;
+  }, [open, mapStyle]);
 
   // Debounced India locality/pincode autocomplete
   useEffect(() => {
@@ -238,7 +295,16 @@ export default function LocationPicker({
     };
   }, [open, searchText]);
 
-  function flyMapTo(lat, lon, zoom = 16, preResolved = null) {
+  function handleChangeMapStyle(nextStyle) {
+    setMapStyle(nextStyle);
+    try {
+      localStorage.setItem("quickcheck_map_style_v1", nextStyle);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function flyMapTo(lat, lon, zoom = 17, preResolved = null) {
     const rlat = Number(Number(lat).toFixed(4));
     const rlon = Number(Number(lon).toFixed(4));
     setPinCoords({ lat: rlat, lon: rlon });
@@ -259,7 +325,7 @@ export default function LocationPicker({
   }
 
   function handlePickSuggestion(item) {
-    flyMapTo(item.lat, item.lon, 16, {
+    flyMapTo(item.lat, item.lon, 17, {
       label: item.label,
       fullAddress: item.full_address || item.label,
       pincode: item.pincode || null,
@@ -280,7 +346,7 @@ export default function LocationPicker({
         setModalGpsBusy(false);
         const lat = Number(pos.coords.latitude.toFixed(4));
         const lon = Number(pos.coords.longitude.toFixed(4));
-        flyMapTo(lat, lon, 17, null);
+        flyMapTo(lat, lon, 18, null);
       },
       (err) => {
         setModalGpsBusy(false);
@@ -320,13 +386,13 @@ export default function LocationPicker({
       return;
     }
     if (pin) {
-      flyMapTo(lat, lon, 16, {
+      flyMapTo(lat, lon, 17, {
         label: `Custom (${lat.toFixed(4)}, ${lon.toFixed(4)})`,
         fullAddress: `${lat.toFixed(4)}, ${lon.toFixed(4)} (${pin})`,
         pincode: pin,
       });
     } else {
-      flyMapTo(lat, lon, 16, null);
+      flyMapTo(lat, lon, 17, null);
     }
     setShowManual(false);
   }
@@ -498,8 +564,35 @@ export default function LocationPicker({
                 )}
 
                 {/* Interactive Map Viewport with Fixed Center Pin */}
-                <div className="relative mt-3 h-64 w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 sm:h-72">
+                <div className="relative mt-3 h-72 w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 sm:h-80">
                   <div ref={mapContainerRef} className="h-full w-full" />
+
+                  {/* Satellite / Street Layer Switcher */}
+                  <div className="absolute right-2.5 top-2.5 z-[500] inline-flex items-center gap-0.5 rounded-lg border border-slate-700/90 bg-slate-950/90 p-0.5 text-[11px] shadow-lg backdrop-blur-sm">
+                    <Layers className="ml-1.5 mr-1 h-3 w-3 text-slate-400" />
+                    <button
+                      type="button"
+                      onClick={() => handleChangeMapStyle("satellite")}
+                      className={`rounded-md px-2 py-1 font-medium transition ${
+                        mapStyle === "satellite"
+                          ? "bg-emerald-500 text-slate-950"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      Satellite
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeMapStyle("street")}
+                      className={`rounded-md px-2 py-1 font-medium transition ${
+                        mapStyle === "street"
+                          ? "bg-emerald-500 text-slate-950"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      Street
+                    </button>
+                  </div>
 
                   {/* Fixed Center Pin (lifts slightly while panning) */}
                   <div className="pointer-events-none absolute inset-0 z-[500] flex items-center justify-center">
