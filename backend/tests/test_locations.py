@@ -34,7 +34,7 @@ async def test_search_locations_nominatim_pincode_and_label() -> None:
             }
         ]
 
-    results = await search_locations("221005", limit=5, fetcher=fake_fetch)
+    results = await search_locations("221005", limit=5, fetcher=fake_fetch, ola_api_key="")
 
     assert len(results) == 1
     assert results[0].label == "Lanka, Varanasi (221005)"
@@ -65,7 +65,7 @@ async def test_search_locations_falls_back_to_photon_on_rate_limit() -> None:
             ]
         }
 
-    results = await search_locations("Indiranagar", limit=5, fetcher=fake_fetch)
+    results = await search_locations("Indiranagar", limit=5, fetcher=fake_fetch, ola_api_key="")
 
     assert len(results) == 1
     assert results[0].label == "Indiranagar, Bengaluru (560038)"
@@ -90,7 +90,7 @@ async def test_reverse_geocode_resolves_locality() -> None:
             },
         }
 
-    loc = await reverse_geocode(25.6127, 85.1186, fetcher=fake_fetch)
+    loc = await reverse_geocode(25.6127, 85.1186, fetcher=fake_fetch, ola_api_key="")
 
     assert loc is not None
     assert loc.id == "gps"
@@ -153,7 +153,64 @@ async def test_reverse_geocode_falls_back_to_photon() -> None:
             ]
         }
 
-    loc = await reverse_geocode(25.2797, 83.0007, fetcher=fake_fetch)
+    loc = await reverse_geocode(25.2797, 83.0007, fetcher=fake_fetch, ola_api_key="")
     assert loc is not None
     assert loc.label == "Lanka, Varanasi (221005)"
     assert loc.pincode == "221005"
+
+
+@pytest.mark.asyncio
+async def test_ola_maps_autocomplete_and_reverse() -> None:
+    clear_geocoder_cache()
+
+    async def fake_fetch(url: str, params: dict[str, Any]) -> Any:
+        assert params.get("api_key") == "test-ola-key"
+        if "autocomplete" in url:
+            return {
+                "predictions": [
+                    {
+                        "description": "Kankarbagh Main Road, Patna, Bihar 800020, India",
+                        "structured_formatting": {
+                            "main_text": "Kankarbagh Main Road",
+                            "secondary_text": "Patna, Bihar",
+                        },
+                        "geometry": {"location": {"lat": 25.6029, "lng": 85.1558}},
+                    }
+                ]
+            }
+        assert "reverse-geocode" in url
+        return {
+            "results": [
+                {
+                    "formatted_address": "Lanka, Varanasi, Uttar Pradesh 221005, India",
+                    "name": "Lanka",
+                    "geometry": {"location": {"lat": 25.2797, "lng": 83.0007}},
+                    "address_components": [
+                        {"long_name": "Lanka", "types": ["sublocality_level_1"]},
+                        {"long_name": "Varanasi", "types": ["locality"]},
+                        {"long_name": "Uttar Pradesh", "types": ["administrative_area_level_1"]},
+                        {"long_name": "221005", "types": ["postal_code"]},
+                    ],
+                }
+            ]
+        }
+
+    search_res = await search_locations(
+        "Kankarbagh",
+        limit=5,
+        fetcher=fake_fetch,
+        ola_api_key="test-ola-key",
+    )
+    assert len(search_res) == 1
+    assert search_res[0].label == "Kankarbagh Main Road, Patna (800020)"
+    assert search_res[0].pincode == "800020"
+
+    rev_res = await reverse_geocode(
+        25.2797,
+        83.0007,
+        fetcher=fake_fetch,
+        ola_api_key="test-ola-key",
+    )
+    assert rev_res is not None
+    assert rev_res.label == "Lanka, Varanasi (221005)"
+    assert rev_res.pincode == "221005"
