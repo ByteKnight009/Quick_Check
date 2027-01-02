@@ -134,6 +134,7 @@ export default function LocationPicker({
   const [resolvingPin, setResolvingPin] = useState(false);
   const [modalGpsBusy, setModalGpsBusy] = useState(false);
   const [modalGpsErr, setModalGpsErr] = useState("");
+  const [modalGpsNotice, setModalGpsNotice] = useState("");
   const [checkingAvail, setCheckingAvail] = useState(false);
   const [availResults, setAvailResults] = useState(null);
   const [availErr, setAvailErr] = useState("");
@@ -172,11 +173,14 @@ export default function LocationPicker({
     setCustomNickname("");
     setSearchText("");
     setResults([]);
+    setModalGpsNotice("");
     setSearchErr("");
     setModalGpsErr("");
+    setModalGpsNotice("");
     setAvailResults(null);
     setAvailErr("");
     setCheckingAvail(false);
+    setModalGpsNotice("");
     setShowManual(false);
     setManualErr("");
 
@@ -454,18 +458,27 @@ export default function LocationPicker({
     }
     setModalGpsBusy(true);
     setModalGpsErr("");
+    setModalGpsNotice("");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setModalGpsBusy(false);
         const lat = Number(pos.coords.latitude.toFixed(4));
         const lon = Number(pos.coords.longitude.toFixed(4));
-        flyMapTo(lat, lon, 18, null);
+        const acc = Math.round(pos.coords.accuracy || 0);
+        const zoom = acc > 500 ? 14 : acc > 150 ? 16 : 18;
+        if (acc > 200) {
+          const distLabel = acc >= 1000 ? `${(acc / 1000).toFixed(1)} km` : `${acc} m`;
+          setModalGpsNotice(
+            `Browser location is approximate (~${distLabel} radius). Drag the map pin to your exact building or search your area above.`,
+          );
+        }
+        flyMapTo(lat, lon, zoom, null);
       },
       (err) => {
         setModalGpsBusy(false);
         setModalGpsErr(err.message || "Location permission denied.");
       },
-      { enableHighAccuracy: true, timeout: 10000 },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
     );
   }
 
@@ -697,6 +710,9 @@ export default function LocationPicker({
 
                 {modalGpsErr && (
                   <p className="mt-1.5 text-[11px] text-rose-300">{modalGpsErr}</p>
+                )}
+                {modalGpsNotice && (
+                  <p className="mt-1.5 text-[11px] text-amber-300">{modalGpsNotice}</p>
                 )}
 
                 {/* Interactive Map Viewport with Fixed Center Pin */}
