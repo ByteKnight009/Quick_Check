@@ -214,3 +214,70 @@ async def test_ola_maps_autocomplete_and_reverse() -> None:
     assert rev_res is not None
     assert rev_res.label == "Lanka, Varanasi (221005)"
     assert rev_res.pincode == "221005"
+
+
+@pytest.mark.asyncio
+async def test_ola_maps_full_secondary_text_and_component_priority() -> None:
+    clear_geocoder_cache()
+
+    async def fake_fetch(url: str, params: dict[str, Any]) -> Any:
+        if "autocomplete" in url:
+            return {
+                "predictions": [
+                    {
+                        "description": (
+                            "Kankarbagh Panch Shiv Mandir, Kankarbagh Rd, "
+                            "Kankarbagh Colony, Khasmahal, Patrakar Nagar, "
+                            "Patna, Bihar, 800020, India"
+                        ),
+                        "structured_formatting": {
+                            "main_text": "Kankarbagh Panch Shiv Mandir",
+                            "secondary_text": (
+                                "Kankarbagh Rd, Kankarbagh Colony, Khasmahal, "
+                                "Patrakar Nagar, Patna, Bihar, 800020, India"
+                            ),
+                        },
+                        "geometry": {"location": {"lat": 25.5966, "lng": 85.148}},
+                    }
+                ]
+            }
+        return {
+            "results": [
+                {
+                    "formatted_address": "Kankarbagh, Patna, Bihar, 800020, India",
+                    "name": "Kankarbagh Rd",
+                    "geometry": {"location": {"lat": 25.5937, "lng": 85.1546}},
+                    "address_components": [
+                        {"long_name": "Kankarbagh Rd", "types": ["route"]},
+                        {"long_name": "Patna District", "types": ["administrative_area_level_2"]},
+                        {"long_name": "Kankarbagh", "types": ["sublocality_level_1"]},
+                        {"long_name": "Patna", "types": ["locality"]},
+                        {"long_name": "Bihar", "types": ["administrative_area_level_1"]},
+                        {"long_name": "800020", "types": ["postal_code"]},
+                    ],
+                }
+            ]
+        }
+
+    search_res = await search_locations(
+        "Kankarbagh",
+        limit=5,
+        fetcher=fake_fetch,
+        ola_api_key="test-ola-key",
+    )
+    assert len(search_res) == 1
+    assert search_res[0].city == "Patna"
+    assert search_res[0].state == "Bihar"
+    assert search_res[0].pincode == "800020"
+    assert search_res[0].label == "Kankarbagh Panch Shiv Mandir, Patna (800020)"
+
+    rev_res = await reverse_geocode(
+        25.5937,
+        85.1546,
+        fetcher=fake_fetch,
+        ola_api_key="test-ola-key",
+    )
+    assert rev_res is not None
+    assert rev_res.city == "Patna"
+    assert rev_res.state == "Bihar"
+    assert rev_res.label == "Kankarbagh, Patna (800020)"
