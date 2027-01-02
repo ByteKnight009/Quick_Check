@@ -39,7 +39,10 @@ window.addEventListener("message", (event) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.target !== "quickcheck-offscreen" || msg?.type !== "BB_FETCH") {
+  if (
+    msg?.target !== "quickcheck-offscreen" ||
+    (msg?.type !== "BB_FETCH" && msg?.type !== "BB_SET_LOCATION")
+  ) {
     return false;
   }
 
@@ -49,16 +52,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       throw new Error("Offscreen BigBasket iframe has no contentWindow");
     }
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const reqMsg =
+      msg.type === "BB_SET_LOCATION"
+        ? {
+            source: "quickcheck-bb-frame-req",
+            id,
+            action: "set_location",
+            lat: msg.lat,
+            lon: msg.lon,
+            pincode: msg.pincode || null,
+            label: msg.label || null,
+          }
+        : {
+            source: "quickcheck-bb-frame-req",
+            id,
+            action: "fetch",
+            query: msg.query,
+          };
     const payload = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(new Error("Offscreen BigBasket fetch timed out"));
-      }, 9000);
+        reject(new Error("Offscreen BigBasket request timed out"));
+      }, msg.type === "BB_SET_LOCATION" ? 5000 : 9000);
       pending.set(id, { resolve, reject, timer });
-      iframe.contentWindow.postMessage(
-        { source: "quickcheck-bb-frame-req", id, query: msg.query },
-        "https://www.bigbasket.com"
-      );
+      iframe.contentWindow.postMessage(reqMsg, "https://www.bigbasket.com");
     });
     sendResponse({ ok: true, payload });
   })().catch((err) => {
