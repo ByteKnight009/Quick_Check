@@ -124,3 +124,32 @@ def test_location_api_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
         r_resp = client.get("/api/v1/locations/reverse", params={"lat": 18.5204, "lon": 73.8567})
         assert r_resp.status_code == 200
         assert r_resp.json()["label"] == "My GPS (18.5204, 73.8567)"
+
+
+@pytest.mark.asyncio
+async def test_reverse_geocode_falls_back_to_photon() -> None:
+    clear_geocoder_cache()
+
+    async def fake_fetch(url: str, params: dict[str, Any]) -> Any:
+        if "nominatim" in url:
+            raise OSError("429 rate limited")
+        assert "photon" in url and "reverse" in url
+        return {
+            "features": [
+                {
+                    "geometry": {"coordinates": [83.0007, 25.2797]},
+                    "properties": {
+                        "name": "Lanka",
+                        "city": "Varanasi",
+                        "state": "Uttar Pradesh",
+                        "postcode": "221005",
+                        "countrycode": "IN",
+                    },
+                }
+            ]
+        }
+
+    loc = await reverse_geocode(25.2797, 83.0007, fetcher=fake_fetch)
+    assert loc is not None
+    assert loc.label == "Lanka, Varanasi (221005)"
+    assert loc.pincode == "221005"
