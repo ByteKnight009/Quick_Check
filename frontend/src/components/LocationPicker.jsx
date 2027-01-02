@@ -50,6 +50,52 @@ function buildOlaStyleUrl(styleKey, apiKey) {
   return `https://api.olamaps.io/tiles/vector/v1/styles/${styleId}/style.json?api_key=${encodeURIComponent(apiKey)}`;
 }
 
+function injectSharpEsriSatellite(map) {
+  if (!map || map.getSource("qc-esri-sat")) return;
+  const layers = map.getStyle()?.layers || [];
+  let lastRasterIdx = -1;
+  const olaRasterIds = [];
+  for (let i = 0; i < layers.length; i += 1) {
+    if (layers[i].type === "raster") {
+      lastRasterIdx = i;
+      olaRasterIds.push(layers[i].id);
+    }
+  }
+  const beforeId =
+    lastRasterIdx >= 0 && lastRasterIdx + 1 < layers.length
+      ? layers[lastRasterIdx + 1].id
+      : layers.find((l) => l.type === "line" || l.type === "symbol")?.id;
+
+  map.addSource("qc-esri-sat", {
+    type: "raster",
+    tiles: [
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    ],
+    tileSize: 256,
+    maxzoom: 19,
+  });
+
+  map.addLayer(
+    {
+      id: "qc-esri-sat-layer",
+      type: "raster",
+      source: "qc-esri-sat",
+      paint: {
+        "raster-fade-duration": 150,
+      },
+    },
+    beforeId,
+  );
+
+  for (const id of olaRasterIds) {
+    try {
+      map.setLayoutProperty(id, "visibility", "none");
+    } catch {
+      // ignore if layer cannot be toggled
+    }
+  }
+}
+
 function buildLeafletLayerGroup(style) {
   if (style === "satellite") {
     return L.layerGroup([
@@ -158,6 +204,7 @@ export default function LocationPicker({
   const reverseAbortRef = useRef(null);
   const reverseTimerRef = useRef(null);
   const initialStyleRef = useRef(mapStyle);
+  const currentStyleRef = useRef(mapStyle);
 
   // Reset modal draft state each time it opens
   useEffect(() => {
@@ -277,6 +324,12 @@ export default function LocationPicker({
 
       map.on("load", () => {
         styleLoaded = true;
+      });
+
+      map.on("style.load", () => {
+        if (currentStyleRef.current === "satellite") {
+          injectSharpEsriSatellite(map);
+        }
       });
 
       map.on("error", (ev) => {
@@ -413,6 +466,7 @@ export default function LocationPicker({
   }, [open, searchText]);
 
   function handleChangeMapStyle(nextStyle) {
+    currentStyleRef.current = nextStyle;
     setMapStyle(nextStyle);
     try {
       localStorage.setItem("quickcheck_map_style_v2", nextStyle);
