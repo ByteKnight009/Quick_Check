@@ -183,6 +183,7 @@ export default function App() {
         lat: activeLocation.lat,
         lon: activeLocation.lon,
         pincode: activeLocation.pincode,
+        label: activeLocation.label,
         limit: 30,
         useCache,
       };
@@ -385,6 +386,8 @@ export default function App() {
                 onDeleteLocation={handleDeleteLocation}
                 onUseGps={handleUseGps}
                 gpsBusy={gpsStatus === "Locating..."}
+                bridgeActive={bridgeActive}
+                bridgeVersion={bridgeVersion}
                 compact
                 className="w-72"
               />
@@ -422,7 +425,7 @@ export default function App() {
                 <code className="rounded bg-slate-900/70 px-1 py-0.5 font-mono text-[11px]">
                   brave://extensions
                 </code>{" "}
-                for 30 items/app, 0-tab BigBasket, and Zepto/Instamart retries.
+                for 4-app location sync (Blinkit, Zepto, Instamart, BigBasket) and live delivery checks.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -473,6 +476,8 @@ export default function App() {
                     onDeleteLocation={handleDeleteLocation}
                     onUseGps={handleUseGps}
                     gpsBusy={gpsStatus === "Locating..."}
+                    bridgeActive={bridgeActive}
+                    bridgeVersion={bridgeVersion}
                     className="flex-1 md:w-64"
                   />
 
