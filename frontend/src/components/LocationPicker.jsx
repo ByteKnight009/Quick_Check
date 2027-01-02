@@ -2,6 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { Map as MapLibreMap, NavigationControl, setWorkerUrl } from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
+
+if (typeof window !== "undefined") {
+  setWorkerUrl(maplibreWorkerUrl);
+}
 import {
   Building2,
   Check,
@@ -22,9 +29,28 @@ import { reverseLocation, searchLocations } from "../api";
 import { checkLocationViaBridge } from "../bridge";
 import { CITY_PRESETS, getPlatformMeta } from "../constants";
 
+const OLA_MAPS_API_KEY = (import.meta.env.VITE_OLA_MAPS_API_KEY || "").trim();
 const CHECK_PLATFORMS = ["blinkit", "zepto", "instamart", "bigbasket"];
 
-function buildTileLayerGroup(style) {
+const ADDRESS_TAGS = [
+  { id: "Home", label: "Home", Icon: Home },
+  { id: "Hostel", label: "Hostel", Icon: Building2 },
+  { id: "Work", label: "Work", Icon: Building2 },
+  { id: "Other", label: "Other", Icon: Tag },
+];
+
+const OLA_STYLE_IDS = {
+  light: "default-light-standard",
+  dark: "default-dark-standard",
+  satellite: "default-dark-standard-satellite",
+};
+
+function buildOlaStyleUrl(styleKey, apiKey) {
+  const styleId = OLA_STYLE_IDS[styleKey] || OLA_STYLE_IDS.light;
+  return `https://api.olamaps.io/tiles/vector/v1/styles/${styleId}/style.json?api_key=${encodeURIComponent(apiKey)}`;
+}
+
+function buildLeafletLayerGroup(style) {
   if (style === "satellite") {
     return L.layerGroup([
       L.tileLayer(
@@ -61,13 +87,6 @@ function buildTileLayerGroup(style) {
   ]);
 }
 
-const ADDRESS_TAGS = [
-  { id: "Home", label: "Home", Icon: Home },
-  { id: "Hostel", label: "Hostel", Icon: Building2 },
-  { id: "Work", label: "Work", Icon: Building2 },
-  { id: "Other", label: "Other", Icon: Tag },
-];
-
 export default function LocationPicker({
   activeLocation,
   savedLocations = [],
@@ -99,13 +118,19 @@ export default function LocationPicker({
     pincode: activeLocation.pincode || null,
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [olaFailed, setOlaFailed] = useState(false);
+  const useOlaMap = Boolean(OLA_MAPS_API_KEY) && !olaFailed;
+
   const [mapStyle, setMapStyle] = useState(() => {
     try {
-      return localStorage.getItem("quickcheck_map_style_v1") || "satellite";
+      const saved = localStorage.getItem("quickcheck_map_style_v2");
+      if (saved) return saved;
     } catch {
-      return "satellite";
+      // ignore storage errors
     }
+    return OLA_MAPS_API_KEY ? "light" : "satellite";
   });
+
   const [resolvingPin, setResolvingPin] = useState(false);
   const [modalGpsBusy, setModalGpsBusy] = useState(false);
   const [modalGpsErr, setModalGpsErr] = useState("");
@@ -125,16 +150,18 @@ export default function LocationPicker({
   const [manualErr, setManualErr] = useState("");
 
   const mapContainerRef = useRef(null);
-  const mapInstanceRef = useRef(null);
-  const tileLayerRef = useRef(null);
+  const mapControllerRef = useRef(null);
+  const leafletLayerRef = useRef(null);
   const searchInputRef = useRef(null);
   const skipNextReverseRef = useRef(false);
   const reverseAbortRef = useRef(null);
   const reverseTimerRef = useRef(null);
+  const initialStyleRef = useRef(mapStyle);
 
   // Reset modal draft state each time it opens
   useEffect(() => {
     if (!open) return undefined;
+    initialStyleRef.current = mapStyle;
     setPinCoords({ lat: activeLocation.lat, lon: activeLocation.lon });
     setResolved({
       label: activeLocation.label,
@@ -165,22 +192,9 @@ export default function LocationPicker({
     };
   }, [open, activeLocation]);
 
-  // Mount & wire Leaflet map inside modal
+  // Mount MapLibre GL JS (Ola Maps) or Leaflet fallback inside modal
   useEffect(() => {
     if (!open || !mapContainerRef.current) return undefined;
-
-    const map = L.map(mapContainerRef.current, {
-      center: [activeLocation.lat, activeLocation.lon],
-      zoom: 17,
-      maxZoom: 20,
-      zoomControl: true,
-    });
-
-    mapInstanceRef.current = map;
-
-    const invalidateTimer = setTimeout(() => {
-      map.invalidateSize();
-    }, 80);
 
     const triggerReverse = (lat, lon) => {
       if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
@@ -215,48 +229,147 @@ export default function LocationPicker({
       }, 420);
     };
 
-    map.on("movestart", () => {
-      setIsDragging(true);
-    });
-
-    map.on("moveend", () => {
+    const handleMoveEnd = (lat, lon) => {
       setIsDragging(false);
-      const center = map.getCenter();
-      const lat = Number(center.lat.toFixed(4));
-      const lon = Number(center.lng.toFixed(4));
       setPinCoords({ lat, lon });
       setAvailResults(null);
       setAvailErr("");
-
       if (skipNextReverseRef.current) {
         skipNextReverseRef.current = false;
         return;
       }
       triggerReverse(lat, lon);
+    };
+
+    if (useOlaMap) {
+      let styleLoaded = false;
+      const startStyle = OLA_STYLE_IDS[initialStyleRef.current]
+        ? initialStyleRef.current
+        : "light";
+
+      let map;
+      try {
+        map = new MapLibreMap({
+          container: mapContainerRef.current,
+          style: buildOlaStyleUrl(startStyle, OLA_MAPS_API_KEY),
+          center: [activeLocation.lon, activeLocation.lat],
+          zoom: 16.5,
+          maxZoom: 20,
+          attributionControl: false,
+          transformRequest: (url) => {
+            if (url.includes("api.olamaps.io") && !url.includes("api_key=")) {
+              const sep = url.includes("?") ? "&" : "?";
+              return { url: `${url}${sep}api_key=${encodeURIComponent(OLA_MAPS_API_KEY)}` };
+            }
+            return { url };
+          },
+        });
+      } catch {
+        setOlaFailed(true);
+        return undefined;
+      }
+
+      map.addControl(new NavigationControl({ showCompass: false }), "top-left");
+
+      map.on("load", () => {
+        styleLoaded = true;
+      });
+
+      map.on("error", (ev) => {
+        const status = ev?.error?.status;
+        if (!styleLoaded && (status === 401 || status === 403 || status === 404)) {
+          setOlaFailed(true);
+        }
+      });
+
+      map.on("movestart", () => {
+        setIsDragging(true);
+      });
+
+      map.on("moveend", () => {
+        const center = map.getCenter();
+        handleMoveEnd(Number(center.lat.toFixed(4)), Number(center.lng.toFixed(4)));
+      });
+
+      const resizeTimer = setTimeout(() => map.resize(), 80);
+      mapControllerRef.current = {
+        engine: "ola",
+        map,
+        setView: (lat, lon, zoom) => {
+          map.flyTo({ center: [lon, lat], zoom, duration: 550 });
+        },
+      };
+
+      return () => {
+        clearTimeout(resizeTimer);
+        if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
+        if (reverseAbortRef.current) reverseAbortRef.current.abort();
+        map.remove();
+        mapControllerRef.current = null;
+      };
+    }
+
+    // Fallback: Leaflet + Esri Hybrid Satellite / OpenStreetMap
+    const map = L.map(mapContainerRef.current, {
+      center: [activeLocation.lat, activeLocation.lon],
+      zoom: 17,
+      maxZoom: 20,
+      zoomControl: true,
     });
+
+    const startLeafletStyle = initialStyleRef.current === "street" ? "street" : "satellite";
+    const group = buildLeafletLayerGroup(startLeafletStyle);
+    group.addTo(map);
+    leafletLayerRef.current = group;
+
+    const invalidateTimer = setTimeout(() => map.invalidateSize(), 80);
+
+    map.on("movestart", () => {
+      setIsDragging(true);
+    });
+
+    map.on("moveend", () => {
+      const center = map.getCenter();
+      handleMoveEnd(Number(center.lat.toFixed(4)), Number(center.lng.toFixed(4)));
+    });
+
+    mapControllerRef.current = {
+      engine: "leaflet",
+      map,
+      setView: (lat, lon, zoom) => {
+        map.setView([lat, lon], zoom, { animate: true });
+      },
+    };
 
     return () => {
       clearTimeout(invalidateTimer);
       if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
       if (reverseAbortRef.current) reverseAbortRef.current.abort();
-      if (tileLayerRef.current) {
-        tileLayerRef.current.remove();
-        tileLayerRef.current = null;
+      if (leafletLayerRef.current) {
+        leafletLayerRef.current.remove();
+        leafletLayerRef.current = null;
       }
       map.remove();
-      mapInstanceRef.current = null;
+      mapControllerRef.current = null;
     };
-  }, [open, activeLocation.lat, activeLocation.lon]);
+  }, [open, activeLocation.lat, activeLocation.lon, useOlaMap]);
 
-  // Swap Street / Hybrid Satellite tile layers without resetting pan or zoom
+  // Switch map layer/style without resetting pan or zoom
   useEffect(() => {
-    if (!open || !mapInstanceRef.current) return;
-    if (tileLayerRef.current) {
-      tileLayerRef.current.remove();
+    const ctrl = mapControllerRef.current;
+    if (!open || !ctrl) return;
+    if (ctrl.engine === "ola") {
+      const key = OLA_STYLE_IDS[mapStyle] ? mapStyle : "light";
+      ctrl.map.setStyle(buildOlaStyleUrl(key, OLA_MAPS_API_KEY));
+    } else {
+      if (leafletLayerRef.current) {
+        leafletLayerRef.current.remove();
+      }
+      const key = mapStyle === "street" ? "street" : "satellite";
+      const nextGroup = buildLeafletLayerGroup(key);
+      nextGroup.addTo(ctrl.map);
+      leafletLayerRef.current = nextGroup;
     }
-    const group = buildTileLayerGroup(mapStyle);
-    group.addTo(mapInstanceRef.current);
-    tileLayerRef.current = group;
   }, [open, mapStyle]);
 
   // Debounced India locality/pincode autocomplete
@@ -298,7 +411,7 @@ export default function LocationPicker({
   function handleChangeMapStyle(nextStyle) {
     setMapStyle(nextStyle);
     try {
-      localStorage.setItem("quickcheck_map_style_v1", nextStyle);
+      localStorage.setItem("quickcheck_map_style_v2", nextStyle);
     } catch {
       // ignore storage errors
     }
@@ -319,8 +432,8 @@ export default function LocationPicker({
       skipNextReverseRef.current = false;
     }
 
-    if (mapInstanceRef.current) {
-      mapInstanceRef.current.setView([rlat, rlon], zoom, { animate: true });
+    if (mapControllerRef.current) {
+      mapControllerRef.current.setView(rlat, rlon, zoom);
     }
   }
 
@@ -448,6 +561,21 @@ export default function LocationPicker({
     setOpen(false);
   }
 
+  const styleOptions = useOlaMap
+    ? [
+        { id: "light", label: "Map" },
+        { id: "dark", label: "Dark" },
+        { id: "satellite", label: "Satellite" },
+      ]
+    : [
+        { id: "satellite", label: "Satellite" },
+        { id: "street", label: "Street" },
+      ];
+
+  const activeStyleId = styleOptions.some((o) => o.id === mapStyle)
+    ? mapStyle
+    : styleOptions[0].id;
+
   const modal = open
     ? createPortal(
         <div
@@ -460,7 +588,14 @@ export default function LocationPicker({
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5 sm:px-5">
               <div>
-                <h2 className="text-base font-semibold text-white">Select Delivery Location</h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-semibold text-white">Select Delivery Location</h2>
+                  {useOlaMap && (
+                    <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                      Ola Maps
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-400">
                   Search any locality or pincode, or move the map pin to set your exact delivery spot
                 </p>
@@ -475,7 +610,7 @@ export default function LocationPicker({
               </button>
             </div>
 
-            {/* Modal Body: 2-column layout on desktop */}
+            {/* Modal Body */}
             <div className="grid flex-1 overflow-y-auto [color-scheme:dark] lg:grid-cols-12">
               {/* Left Column: Search + Interactive Map + Address Confirmation */}
               <div className="flex flex-col border-b border-slate-800 p-4 lg:col-span-7 lg:border-b-0 lg:border-r">
@@ -509,38 +644,39 @@ export default function LocationPicker({
                     )}
 
                     {/* Floating Search Results Dropdown */}
-                    {searchText.trim().length >= 2 && (results.length > 0 || searchErr || !searching) && (
-                      <div className="absolute left-0 right-0 top-full z-[1000] mt-1.5 max-h-56 overflow-y-auto [color-scheme:dark] rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl">
-                        {searchErr ? (
-                          <p className="px-2.5 py-2 text-xs text-rose-300">{searchErr}</p>
-                        ) : results.length > 0 ? (
-                          results.map((item) => (
-                            <button
-                              key={item.id + item.full_address}
-                              type="button"
-                              onClick={() => handlePickSuggestion(item)}
-                              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-slate-900"
-                            >
-                              <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-xs font-medium text-slate-100">
-                                  {item.label}
+                    {searchText.trim().length >= 2 &&
+                      (results.length > 0 || searchErr || !searching) && (
+                        <div className="absolute left-0 right-0 top-full z-[1000] mt-1.5 max-h-56 overflow-y-auto [color-scheme:dark] rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl">
+                          {searchErr ? (
+                            <p className="px-2.5 py-2 text-xs text-rose-300">{searchErr}</p>
+                          ) : results.length > 0 ? (
+                            results.map((item) => (
+                              <button
+                                key={item.id + item.full_address}
+                                type="button"
+                                onClick={() => handlePickSuggestion(item)}
+                                className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-slate-900"
+                              >
+                                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-medium text-slate-100">
+                                    {item.label}
+                                  </div>
+                                  <div className="truncate text-[11px] text-slate-500">
+                                    {item.full_address}
+                                  </div>
                                 </div>
-                                <div className="truncate text-[11px] text-slate-500">
-                                  {item.full_address}
-                                </div>
-                              </div>
-                            </button>
-                          ))
-                        ) : (
-                          !searching && (
-                            <p className="px-2.5 py-2 text-xs text-slate-500">
-                              No matches found. Try a nearby landmark, pincode, or Lat/Lon.
-                            </p>
-                          )
-                        )}
-                      </div>
-                    )}
+                              </button>
+                            ))
+                          ) : (
+                            !searching && (
+                              <p className="px-2.5 py-2 text-xs text-slate-500">
+                                No matches found. Try a nearby landmark, pincode, or Lat/Lon.
+                              </p>
+                            )
+                          )}
+                        </div>
+                      )}
                   </div>
 
                   <button
@@ -567,34 +703,26 @@ export default function LocationPicker({
                 <div className="relative mt-3 h-72 w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 sm:h-80">
                   <div ref={mapContainerRef} className="h-full w-full" />
 
-                  {/* Satellite / Street Layer Switcher */}
+                  {/* Layer Switcher */}
                   <div className="absolute right-2.5 top-2.5 z-[500] inline-flex items-center gap-0.5 rounded-lg border border-slate-700/90 bg-slate-950/90 p-0.5 text-[11px] shadow-lg backdrop-blur-sm">
                     <Layers className="ml-1.5 mr-1 h-3 w-3 text-slate-400" />
-                    <button
-                      type="button"
-                      onClick={() => handleChangeMapStyle("satellite")}
-                      className={`rounded-md px-2 py-1 font-medium transition ${
-                        mapStyle === "satellite"
-                          ? "bg-emerald-500 text-slate-950"
-                          : "text-slate-300 hover:text-white"
-                      }`}
-                    >
-                      Satellite
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleChangeMapStyle("street")}
-                      className={`rounded-md px-2 py-1 font-medium transition ${
-                        mapStyle === "street"
-                          ? "bg-emerald-500 text-slate-950"
-                          : "text-slate-300 hover:text-white"
-                      }`}
-                    >
-                      Street
-                    </button>
+                    {styleOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleChangeMapStyle(opt.id)}
+                        className={`rounded-md px-2 py-1 font-medium transition ${
+                          activeStyleId === opt.id
+                            ? "bg-emerald-500 text-slate-950"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
 
-                  {/* Fixed Center Pin (lifts slightly while panning) */}
+                  {/* Fixed Center Pin */}
                   <div className="pointer-events-none absolute inset-0 z-[500] flex items-center justify-center">
                     <div className="relative -translate-y-4">
                       <div
@@ -618,7 +746,7 @@ export default function LocationPicker({
                   </div>
                 </div>
 
-                {/* Resolved Pinned Address Card + Save Controls */}
+                {/* Resolved Pinned Address Card + Live 4-App Check + Save Controls */}
                 <div className="mt-3 rounded-xl border border-slate-800 bg-slate-900/70 p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
@@ -870,7 +998,7 @@ export default function LocationPicker({
                             onChange={(e) => setManualPincode(e.target.value)}
                             placeholder="PIN"
                             maxLength={6}
-                            className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-white placeholder-slate-500 outline-none focus:border-emerald-500"
+                            className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white placeholder-slate-500 outline-none focus:border-emerald-500"
                           />
                         </div>
                         {manualErr && <p className="text-[11px] text-rose-300">{manualErr}</p>}
