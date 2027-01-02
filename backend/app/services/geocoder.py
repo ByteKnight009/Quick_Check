@@ -77,6 +77,8 @@ def _format_short_label(
     for candidate in (locality, city, state):
         if not candidate:
             continue
+        if candidate == candidate.lower():
+            candidate = candidate.title()
         if any(candidate.lower() == existing.lower() for existing in parts):
             continue
         parts.append(candidate)
